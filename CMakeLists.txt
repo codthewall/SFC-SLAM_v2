@@ -26,6 +26,11 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "构建类型" FORCE)
 endif()
 
+# 所有目标共用同一份头文件根目录与 C++ 标准
+add_library(sfc_common INTERFACE)
+target_include_directories(sfc_common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(sfc_common INTERFACE cxx_std_20)
+
 # ---------------------------------------------------------------------------
 # 第三方依赖（全部来自 vcpkg manifest）
 # ---------------------------------------------------------------------------
@@ -43,22 +48,18 @@ endif()
 # 源码模块
 # ---------------------------------------------------------------------------
 
-# utils：几何与数学工具，被所有模块依赖（当前仅头文件，故为 INTERFACE 库）
-add_library(sfc_utils INTERFACE)
-target_include_directories(sfc_utils INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(sfc_utils INTERFACE Eigen3::Eigen)
+# utils：几何与数学工具，被所有模块依赖
+add_library(sfc_utils
+  src/utils/so3.cpp
+  src/utils/se3.cpp
+)
+target_link_libraries(sfc_utils PUBLIC sfc_common Eigen3::Eigen)
 
-# 系统编排模块（P0 阶段只有占位实现）
+# system：系统编排入口（P0 占位，P8 接入真实模块）
 add_library(sfc_system
-  src/system/system.h
   src/system/system.cpp
 )
-
-target_link_libraries(sfc_system
-  PUBLIC
-    sfc_utils
-    spdlog::spdlog
-)
+target_link_libraries(sfc_system PUBLIC sfc_common sfc_utils spdlog::spdlog)
 
 # ---------------------------------------------------------------------------
 # 可执行文件
@@ -67,11 +68,23 @@ add_executable(sfc_slam_run src/main.cpp)
 target_link_libraries(sfc_slam_run PRIVATE sfc_system)
 
 # ---------------------------------------------------------------------------
-# 测试（GoogleTest，P0 阶段先放一个 smoke 测试）
+# 测试
 # ---------------------------------------------------------------------------
 enable_testing()
 find_package(GTest CONFIG REQUIRED)
 
-add_executable(test_system test/test_system.cpp)
-target_link_libraries(test_system PRIVATE sfc_system GTest::gtest GTest::gtest_main)
-add_test(NAME test_system COMMAND test_system)
+# 每个模块一个测试可执行文件，命名 test_<module>；模块较大时允许按子主题拆多个源文件
+function(sfc_add_test target)
+  add_executable(test_${target} ${ARGN})
+  target_link_libraries(test_${target}
+    PRIVATE
+      sfc_${target}
+      GTest::gtest
+      GTest::gtest_main
+  )
+  add_test(NAME test_${target} COMMAND test_${target})
+endfunction()
+
+# utils 按子主题拆成 so3/se3 两个测试文件，归入同一个 test_utils 目标
+sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
+sfc_add_test(system test/test_system.cpp)
