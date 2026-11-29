@@ -131,9 +131,13 @@ target_link_libraries(sfc_optimization PUBLIC
 )
 
 # tracking：跟踪与初始化。初始化需要 map（写关键帧/地图点）与 camera（去畸变），
-# 优化后端在 P6.2 接入，这里先链上以免后续改链接列表。
+# 跟踪需要 optimization（motion-only BA 精化）与 opencv_calib3d（solvePnPRansac）。
 add_library(sfc_tracking
   src/tracking/initializer.cpp
+  src/tracking/motion_model.cpp
+  src/tracking/pnp_solver.cpp
+  src/tracking/projection_match.cpp
+  src/tracking/tracker.cpp
 )
 target_link_libraries(sfc_tracking PUBLIC
   sfc_common
@@ -145,6 +149,7 @@ target_link_libraries(sfc_tracking PUBLIC
   sfc_optimization
   Eigen3::Eigen
   opencv_core
+  opencv_calib3d
 )
 
 # system：系统编排入口（P0 占位，P8 接入真实模块）
@@ -198,7 +203,14 @@ sfc_add_test(system test/test_system.cpp)
 
 # tracking 目前只有初始化；P6.2 起 tracker / motion_model 的测试一起归到这个目标。
 # 拆两个源文件：反投影与跳过策略（test_initializer）跟失败路径与配置（..._errors）职责不同。
-sfc_add_test(tracking test/test_initializer.cpp test/test_initializer_errors.cpp)
+# P6.2 追加 motion_model（恒速外推）与 tracker（PnP+BA 端到端）。
+sfc_add_test(tracking
+  test/test_initializer.cpp
+  test/test_initializer_errors.cpp
+  test/test_motion_model.cpp
+  test/test_tracker.cpp
+  test/test_tracker_errors.cpp
+)
 
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是
 # 相对路径，否则 ctest 在不同工作目录下启动就会找不到文件。
