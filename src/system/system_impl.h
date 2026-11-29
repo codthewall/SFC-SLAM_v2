@@ -1,0 +1,90 @@
+#pragma once
+
+/**
+ * @file system_impl.h
+ * @brief `System` 的全部可变状态与内部步骤声明（pimpl 的「里子」）。
+ *
+ * ## 为什么单独一个头
+ * 实现按职责拆成了三个翻译单元：`system.cpp` 只管对外接口与生命周期，
+ * `system_frame.cpp` 管每帧一次的流水线，`system_mapping.cpp` 管只在插帧时
+ * 才跑的关键帧级建图。三者操作的是同一份状态（当前参考关键帧、帧计数、
+ * 轨迹缓冲），必须共享同一个 `Impl` 定义；放在任一 .cpp 里都会被另外两个
+ * 复制一份，迟早分叉。
+ *
+ * ## 为什么成员不写进 system.h
+ * 成员横跨十个模块，写进公开头会让每个包含 `system.h` 的翻译单元都拖进整条
+ * 依赖链（尤其 g2o 与 OpenCV）。这个头只给 `src/system/` 内部用，不在安装
+ * 导出范围内。
+ */
+
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+#include "camera/camera.h"
+#include "features/feature_extractor.h"
+#include "io/settings.h"
+#include "map/map.h"
+#include "mapping/local_mapper.h"
+#include "optimization/optimizer.h"
+#include "system/module_configs.h"
+#include "system/system.h"
+#include "tracking/initializer.h"
+#include "tracking/keyframe_decision.h"
+#include "tracking/motion_model.h"
+#include "tracking/tracking_session.h"
+
+namespace sfc_slam::map {
+class KeyFrame;
+}
+
+namespace sfc_slam::system {
+
+/**
+ * @brief 系统全部可变状态的实现细节。
+ *
+ * `System` 本体只有一个 `unique_ptr<Impl>` 和一个 `mShutdown` 标志，因此
+ * 公开头不必知道地图、优化器、会话这些东西长什么样。
+ */
+struct System::Impl {
+  Impl(io::Settings settingsIn, SystemDependencies dependencies);
+
+  /// 声明顺序即初始化顺序：`configs` 必须排在所有模块之前。
+  io::Settings settings;
+  ModuleConfigs configs;
+  std::shared_ptr<const camera::Camera> camera;
+  std::shared_ptr<const features::FeatureExtractor> extractor;
+  std::unique_ptr<io::FrameSource> frameSource;
+  std::shared_ptr<const optimization::Optimizer> optimizer;
+  map::Map map;
+  tracking::Initializer initializer;
+  tracking::MotionModel motionModel;
+  tracking::KeyFrameDecider decider;
+  mapping::LocalMapper localMapper;
+  tracking::TrackingSession session;
+  std::vector<TrajectoryEntry> trajectory;
+  map::KeyFrame* currentKeyFrame = nullptr;
+  bool initialized = false;
+  bool sourceOpenAttempted = false;
+  int framesSinceLastKeyFrame = 0;
+  std::size_t framesProcessed = 0;
+  std::size_t framesTracked = 0;
+  std::size_t framesFailed = 0;
+
+  /// 按需打开数据源；注入的帧源直接可用，因此这里只在自建时才碰磁盘。
+  bool ensureFrameSource();
+  /// 用首帧建立初始地图。
+  FrameReport initializeFrame(const io::Frame& frame, const features::Features& features);
+  /// 跟踪一帧（含丢失判定）。
+  FrameReport trackFrame(const io::Frame& frame, const features::Features& features);
+  /// 跟踪成功之后的记账：运动模型、轨迹、关键帧判定。
+  FrameReport afterTracking(const io::Frame& frame, const features::Features& features,
+                            const tracking::TrackResult& result);
+  /// 插入关键帧并立刻跑一次局部建图。
+  bool insertKeyFrame(const io::Frame& frame, const features::Features& features,
+                      const utils::Mat4& pose);
+  /// 融合 → 三角化 → 局部 BA → 剔除。顺序不可交换。
+  void runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame* seedFrame);
+};
+
+}  // namespace sfc_slam::system

@@ -16,7 +16,7 @@ updated: 2026-11-29
 ## 2. 文件与目录
 
 - R-001 · MUST · 新的源码文件放在 src/ 下，按模块分目录（camera / features / map / mapping / tracking / optimization / io / system / utils），不要堆在仓库根。
-- R-002 · MUST · 测试文件放在 test/ 下，命名 test_<module>.cpp，与源码模块一一对应。
+- R-002 · MUST · 测试文件放在 test/ 下。模块的主测试文件命名 test_<module>.cpp；单文件超 R-012 上限时按子主题拆成 test_<module>_<subtopic>.cpp（如 test_system_trajectory.cpp、test_local_mapper_failures.cpp），子主题名说明该文件测什么。多个测试文件共用的构造助手抽到 <module>_fixture.h，放 `sfc_slam::test` 命名空间，不产生目标文件。
 - R-003 · MUST · 每个模块一个目录，头文件与实现文件同目录；模块对外只暴露抽象接口头文件，实现细节用内部命名空间或 pimpl 隔离。
 - R-004 · MUST · 第三方依赖统一用 vcpkg manifest（vcpkg.json）声明，不向仓库提交 vendor 源码。
 - R-005 · SHOULD · 顶层只保留 src / test / config / docs / tools 几类目录。`tools/` 放不进入任何库的独立可执行工具源码（如 `tools/evaluate_trajectory.cpp` → `sfc_evaluate`），它们不属于某个模块、也不该被模块反向依赖；新增其它平行目录要说明理由。
@@ -25,7 +25,7 @@ updated: 2026-11-29
 
 - R-006 · MUST · 类与结构体使用 PascalCase。
 - R-007 · MUST · 函数与成员函数使用 camelCase。
-- R-008 · MUST · 常量、枚举值与宏使用全大写加下划线。
+- R-008 · MUST · 常量与枚举值使用 `k` 前缀加 PascalCase（如 `kDescriptorBytes`、`kVersion`、`kTracked`），与全仓库既有代码一致；宏沿用第三方约定（`CV_8U` 等不改造）。
 - R-009 · MUST · 非静态成员变量以 m 前缀加 camelCase（如 mMapPoints），静态成员以 s 前缀。
 - R-010 · MUST · 命名空间统一为 sfc_slam，子模块为 sfc_slam::camera、sfc_slam::features 等。
 - R-011 · MUST · 头文件用 #pragma once 做包含保护。
@@ -72,3 +72,5 @@ frozen: []
 - 2026-11-29 v1 · 初始生成（探测到 cpp · 从零搭建 C++ VSLAM 项目骨架）
 - 2026-11-29 v2 · R-001 改文本｜P7.1 新增 src/mapping 模块（三角化与局部建图），此前清单里没有它，按 R-001 的模块白名单补齐，否则新目录会被判为违规。
 - 2026-11-29 v3 · R-005 改文本｜P8.2 新增 tools/evaluate_trajectory.cpp（评测工具，不属任何模块），把 tools/ 纳入白名单并定义其职责
+- 2026-11-29 v4 · R-008 改文本｜R-008 原写「常量、枚举值与宏使用全大写加下划线」，但实测 src 内项目自有常量与枚举值 290 处全部是 k 前缀，47 处 UPPER_SNAKE 全是 OpenCV/Eigen 的宏；规则与实际相反，改规则向代码对齐。
+- 2026-11-29 v5 · R-002 改文本｜P8.2 收尾按 R-012 拆出大量 test_<module>_<subtopic>.cpp 与 <module>_fixture.h，原 R-002 只允许 test_<module>.cpp，与实际结构冲突；把子主题拆分与 fixture 头的约定写进规则。

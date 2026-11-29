@@ -196,7 +196,11 @@ target_link_libraries(sfc_mapping PUBLIC
 add_library(sfc_system
   src/system/module_configs.cpp
   src/system/system.cpp
+  src/system/system_frame.cpp
+  src/system/system_mapping.cpp
 )
+# 三份 system*.cpp 按调用频率切分：对外接口（一次运行一次）、逐帧流水线（每帧
+# 一次）、关键帧级建图（几十帧一次）。三者共享 system_impl.h 里的同一份 Impl。
 # 轨迹写出已在 P8.2 合到 sfc_io（trajectory_writer），这里只剩类型别名头
 # trajectory_sink.h，它不产生目标文件，所以源码列表里不再有 trajectory_sink.cpp。
 target_link_libraries(sfc_system PUBLIC
@@ -246,7 +250,12 @@ endfunction()
 # utils 按子主题拆成 so3/se3 两个测试文件，归入同一个 test_utils 目标
 sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
 sfc_add_test(camera test/test_camera.cpp)
-sfc_add_test(features test/test_features.cpp test/test_feature_matcher.cpp)
+# features 拆两个源文件：匹配判据（...）与极线几何校验（..._geometry）失败含义不同。
+sfc_add_test(features
+  test/test_features.cpp
+  test/test_feature_matcher.cpp
+  test/test_feature_matcher_geometry.cpp
+)
 # io 的测试按「配置 / 数据源 / 轨迹」三块分文件。P8.2 追加轨迹读写与评测：
 # 轨迹写读要闭环（写出去能被读回来且含义不变），评测要数值对拍（ATE/RPE 已知真值）。
 sfc_add_test(io
@@ -264,14 +273,27 @@ sfc_add_test(optimization
   test/test_optimizer.cpp
   test/test_optimizer_ba.cpp
 )
-sfc_add_test(system test/test_system.cpp)
+# system：P8.1 的集成测试。按「主线 / 轨迹 / 接线 / 配置」拆四个源文件：
+# 主干看建图跑不跑通，轨迹看关掉时写了什么，接线看待替换性，配置看构造期报错。
+sfc_add_test(system
+  test/test_system.cpp
+  test/test_system_trajectory.cpp
+  test/test_system_wiring.cpp
+  test/test_system_config.cpp
+)
 
-# mapping：三角化几何（test_triangulation）与局部建图编排（test_local_mapper）职责不同。
+# mapping：三角化几何（test_triangulation*）与局部建图编排（test_local_mapper*）职责不同。
 # P7.2 起 LocalBA 的测试也归到这个目标。P7.3 追加 local_culling：判定闸门（..._decisions，
 # 不搭图）与剔除后一致性（..._culling，要搭图）拆两个文件，让两类失败在测试名上就能区分。
+# P8.2 之后按 R-012（单文件 ≤400 行）继续拆：
+#   triangulation  → 几何还原 / 拒绝关卡
+#   local_mapper   → 主路径 / 失败分类 / 配置面
 sfc_add_test(mapping
   test/test_triangulation.cpp
+  test/test_triangulation_rejection.cpp
   test/test_local_mapper.cpp
+  test/test_local_mapper_failures.cpp
+  test/test_local_mapper_config.cpp
   test/test_local_ba.cpp
   test/test_local_culling_decisions.cpp
   test/test_local_culling.cpp

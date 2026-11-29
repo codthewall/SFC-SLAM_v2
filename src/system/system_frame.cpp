@@ -1,0 +1,199 @@
+/**
+ * @file system_frame.cpp
+ * @brief 每帧都会走的那条流水线：打开帧源 → 首帧初始化 → 逐帧跟踪 → 判定插帧。
+ *
+ * 与 `system.cpp` 的分界是调用频率：这里的四个函数每处理一帧就被调用一次（或
+ * 每帧都可能在判定里被调用），而构造/关闭一次运行只跑一次。与
+ * `system_mapping.cpp` 的分界是时间尺度：那边只在插帧时才跑，几十帧一次。
+ *
+ * ## 为什么初始化与跟踪分成两个函数而不是一个带状态机的函数
+ * 两者的前置条件完全不同：初始化要求「还没有参考关键帧」并且必须建立世界原点，
+ * 失败只是「这一帧还不能开始」，会话状态不变；跟踪要求「已有参考关键帧」，失败
+ * 会累加连续失败数并可能把会话推进到 LOST。合在一起就要在每个分支里重新判断
+ * 「我现在是不是还没初始化」，而那个判断一旦写错，首帧失败会被记成跟踪丢失。
+ */
+
+#include <spdlog/spdlog.h>
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "io/frame.h"
+#include "io/frame_source.h"
+#include "map/key_frame.h"
+#include "map/map.h"
+#include "system/system.h"
+#include "system/system_impl.h"
+#include "system/trajectory_sink.h"
+#include "tracking/initializer.h"
+#include "tracking/keyframe_decision.h"
+#include "tracking/motion_model.h"
+#include "tracking/tracker.h"
+#include "tracking/tracking_session.h"
+#include "utils/se3.h"
+
+namespace sfc_slam::system {
+
+namespace {
+
+/**
+ * @brief 把数据源打开失败的错误列表拼成多行文本。
+ *
+ * 逐条列出而不是只报第一条：数据集缺 rgb.txt / depth.txt / 关联文件缺失是三种
+ * 完全不同的修法，只看到第一条时容易改错地方。
+ */
+std::string joinSourceErrors(const io::FrameSourceErrors& errors) {
+  std::string text;
+  for (const io::FrameSourceError& error : errors) {
+    if (!text.empty()) {
+      text += '\n';
+    }
+    text += error.describe();
+  }
+  return text;
+}
+
+}  // namespace
+
+bool System::Impl::ensureFrameSource() {
+  if (frameSource != nullptr) {
+    return true;
+  }
+  if (sourceOpenAttempted) {
+    return false;
+  }
+  sourceOpenAttempted = true;
+  // 必须用非 const 的局部变量承接：`std::get` 对 const variant 返回 const 引用，
+  // 而 `unique_ptr<派生>` → `unique_ptr<基类>` 的移动赋值需要非 const 右值。
+  auto opened = io::TumRgbdSource::open(configs.source);
+  if (const auto* errors = std::get_if<io::FrameSourceErrors>(&opened)) {
+    spdlog::error("System: 数据源打开失败，本次运行没有帧可处理：\n{}", joinSourceErrors(*errors));
+    return false;
+  }
+  frameSource = std::move(std::get<std::unique_ptr<io::TumRgbdSource>>(opened));
+  spdlog::info("System: 数据源 {}，共 {} 帧", frameSource->name(), frameSource->size());
+  return true;
+}
+
+FrameReport System::Impl::initializeFrame(const io::Frame& frame,
+                                          const features::Features& features) {
+  FrameReport report;
+  tracking::InitializationInput input;
+  input.timestamp = frame.timestamp;
+  input.depthMeters = frame.depthMeters;
+  input.features = features;
+  input.pose = utils::identityTransform();
+
+  const tracking::InitializationOutcome outcome = initializer.initialize(map, input, *camera);
+  if (const auto* error = std::get_if<tracking::InitializationError>(&outcome)) {
+    ++framesFailed;
+    report.status = FrameStatus::kInitializationFailed;
+    report.message = error->describe();
+    return report;
+  }
+
+  const tracking::InitializationResult& result = std::get<tracking::InitializationResult>(outcome);
+  currentKeyFrame = result.keyFrame;
+  initialized = true;
+  // 首帧即世界原点，运动模型从这里开始积累速度；先 reset 再 update 是为了让
+  // 「重新初始化」的情况也丢掉旧轨迹，否则外推会沿着上一段运动走。
+  motionModel.reset();
+  motionModel.update(frame.timestamp, utils::identityTransform());
+  trajectory.push_back(TrajectoryEntry{frame.timestamp, utils::identityTransform()});
+  ++framesTracked;
+
+  report.status = FrameStatus::kInitialized;
+  report.message = "首帧初始化：" + std::to_string(result.mapPoints.size()) + " 个地图点";
+  spdlog::info("System: 时间戳 {:.3f} 初始化完成，{} 个地图点", frame.timestamp,
+               result.mapPoints.size());
+  return report;
+}
+
+FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Features& features) {
+  FrameReport report;
+  if (currentKeyFrame == nullptr) {
+    ++framesFailed;
+    report.status = FrameStatus::kTrackFailed;
+    report.message = "跟踪失败：没有可用的参考关键帧";
+    return report;
+  }
+
+  const std::optional<utils::Mat4> predicted = motionModel.predict(frame.timestamp);
+  tracking::TrackInput input;
+  input.timestamp = frame.timestamp;
+  input.features = features;
+  // 预测失败（历史不足、时间戳回退）时退回参考帧位姿：宁可初值偏差大一点，
+  // 也不要用一个外推自洽但错误的位姿去引导匹配。
+  input.initialPose = predicted.value_or(currentKeyFrame->pose());
+  input.reference = currentKeyFrame;
+  input.camera = camera.get();
+
+  const tracking::SessionResult outcome = session.process(input);
+  if (outcome.enteredLost) {
+    motionModel.reset();
+    ++framesFailed;
+    report.status = FrameStatus::kLost;
+    report.message = "跟踪丢失：连续 " + std::to_string(outcome.consecutiveFailures) +
+                     " 帧失败，等待重定位（首版未实现）";
+    return report;
+  }
+  if (const auto* sessionError = std::get_if<tracking::SessionError>(&outcome.outcome)) {
+    ++framesFailed;
+    report.status = FrameStatus::kLost;
+    report.message = sessionError->describe();
+    return report;
+  }
+  if (const auto* trackError = std::get_if<tracking::TrackingError>(&outcome.outcome)) {
+    ++framesFailed;
+    report.status = FrameStatus::kTrackFailed;
+    report.message = trackError->describe();
+    return report;
+  }
+  return afterTracking(frame, features, std::get<tracking::TrackResult>(outcome.outcome));
+}
+
+FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::Features& features,
+                                        const tracking::TrackResult& result) {
+  FrameReport report;
+  report.inlierCount = result.inlierCount;
+  ++framesTracked;
+  motionModel.update(frame.timestamp, result.pose);
+  trajectory.push_back(TrajectoryEntry{frame.timestamp, result.pose});
+
+  tracking::KeyFrameDecisionInput input;
+  input.framesSinceLastKeyFrame = framesSinceLastKeyFrame;
+  // 首版单线程：本帧处理完才可能开始建图，因此进入这里时建图一定空闲。
+  input.localMappingIdle = true;
+  input.trackedMapPoints = result.inlierCount;
+  input.referenceMapPoints = currentKeyFrame->observationCount();
+  input.inlierCount = result.inlierCount;
+  input.correspondenceCount = result.correspondenceCount;
+
+  const tracking::KeyFrameDecision decision = decider.decide(input);
+  // 关键帧判定的每一项计数都打出来：只看到「一直不插」时，无法反推是被帧数、
+  // 跟踪比例还是内点比例拦下的，而这三者的修法完全不同。
+  spdlog::debug("System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，跟踪 {}/{}，内点 {}/{}）",
+                frame.timestamp, decision.describe(), framesSinceLastKeyFrame, result.inlierCount,
+                input.referenceMapPoints, result.inlierCount, result.correspondenceCount);
+  if (!decision.insert) {
+    ++framesSinceLastKeyFrame;
+    report.status = FrameStatus::kTracked;
+    report.message = decision.describe();
+    return report;
+  }
+  if (!insertKeyFrame(frame, features, result.pose)) {
+    ++framesSinceLastKeyFrame;
+    report.status = FrameStatus::kTracked;
+    report.message = "关键帧创建失败，本帧按普通帧记账";
+    return report;
+  }
+  report.status = FrameStatus::kKeyFrameInserted;
+  report.message = decision.describe();
+  return report;
+}
+
+}  // namespace sfc_slam::system
