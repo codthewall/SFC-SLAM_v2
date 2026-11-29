@@ -1,0 +1,33 @@
+/**
+ * @file optimizer.cpp
+ * @brief 优化器公共部分：配置校验与错误文本。
+ */
+
+#include "optimization/optimizer.h"
+
+#include <sstream>
+
+namespace sfc_slam::optimization {
+
+std::string OptimizationError::describe() const {
+  return message;
+}
+
+std::string validateConfig(const OptimizerConfig& config) {
+  if (config.maxIterations < 1) {
+    return "maxIterations 必须 >= 1";
+  }
+  if (config.convergenceThreshold < 0.0) {
+    return "convergenceThreshold 必须 >= 0";
+  }
+  if (config.lambdaInitial < 1e-15) {
+    return "lambdaInitial 必须 >= 1e-15";
+  }
+  if (config.huberDelta < 0.0) {
+    // 0 是合法的，表示「关掉鲁棒核」。
+    return "huberDelta 必须 >= 0（0 表示不使用鲁棒核）";
+  }
+  return {};
+}
+
+}  // namespace sfc_slam::optimization

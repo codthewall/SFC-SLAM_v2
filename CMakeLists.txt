@@ -40,11 +40,7 @@ find_package(yaml-cpp CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 # fmt 单独查找：settings 模块要拼错误文本，不必为了一个 format 就拉进整个 spdlog 头
 find_package(fmt CONFIG REQUIRED)
-find_package(g2o CONFIG QUIET)
-
-if(NOT g2o_FOUND)
-  message(WARNING "g2o 未找到：优化后端模块暂不编译，P5 之前不影响其他模块。")
-endif()
+find_package(g2o CONFIG REQUIRED)
 
 # ---------------------------------------------------------------------------
 # 源码模块
@@ -115,6 +111,25 @@ target_link_libraries(sfc_map PUBLIC
   opencv_core
 )
 
+# optimization：LM 优化后端。抽象接口 + g2o 实现，
+# 依赖 camera（去畸变与内参）与 utils（SE3 位姿类型）。
+add_library(sfc_optimization
+  src/optimization/optimizer.cpp
+  src/optimization/reprojection_edge.cpp
+  src/optimization/g2o_optimizer.cpp
+)
+target_link_libraries(sfc_optimization PUBLIC
+  sfc_common
+  sfc_camera
+  sfc_utils
+  Eigen3::Eigen
+  g2o::core
+  g2o::stuff
+  g2o::types_slam3d
+  g2o::types_sba
+  g2o::solver_eigen
+)
+
 # system：系统编排入口（P0 占位，P8 接入真实模块）
 add_library(sfc_system
   src/system/system.cpp
@@ -151,6 +166,12 @@ sfc_add_test(camera test/test_camera.cpp)
 sfc_add_test(features test/test_features.cpp test/test_feature_matcher.cpp)
 sfc_add_test(io test/test_settings.cpp test/test_frame_source.cpp)
 sfc_add_test(map test/test_covisibility_graph.cpp test/test_map.cpp)
+# optimization 拆两个源文件：雅可比对拍（reprojection_edge）与求解器行为（optimizer）。
+sfc_add_test(optimization
+  test/test_reprojection_edge.cpp
+  test/test_optimizer.cpp
+  test/test_optimizer_ba.cpp
+)
 sfc_add_test(system test/test_system.cpp)
 
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是

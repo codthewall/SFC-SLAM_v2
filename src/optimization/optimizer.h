@@ -1,0 +1,153 @@
+#pragma once
+
+/**
+ * @file optimizer.h
+ * @brief 优化后端的抽象接口：单帧位姿精化（motion-only BA）与局部 BA。
+ *
+ * 坐标与单位约定（全项目统一）：
+ * - 位姿是 4x4 齐次矩阵，方向为 T_world_camera（X_w = T * X_c），右手系、米、弧度。
+ * - 观测像素是**原始图像坐标**（未去畸变），左上角原点，x 向右、y 向下。
+ *
+ * 为什么接口吃像素、由优化器内部去畸变：
+ * 去畸变规则属于相机模型（camera::Camera::unproject 已经把畸变、有效性判断、
+ * 有效域外的空值都封装好了）。如果让每个调用方自己换算成归一化坐标，
+ * 迟早出现「有的地方用去畸变坐标、有的地方用原始坐标」的混用，
+ * 而这种错误在轨迹上只表现为精度缓慢劣化，很难回溯。
+ *
+ * 误差定义在归一化平面：
+ *   e = (X/Z, Y/Z) - undistort(pixel)
+ * 信息矩阵取 diag(fx^2, fy^2)，因此 chi2 的量纲回到像素平方，
+ * 鲁棒核阈值也就能直接按「像素」理解。这样边里没有畸变项，
+ * 雅可比是闭式的，也才能用数值差分对拍（R-026）。
+ */
+
+#include <cstddef>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include <Eigen/Core>
+
+#include "camera/camera.h"
+#include "utils/se3.h"
+
+namespace sfc_slam::optimization {
+
+/// 优化器失败原因分类，便于调用方按类别决定「丢帧 / 报警 / 修参数」。
+enum class OptimizationErrorCode {
+  kInvalidConfig,       ///< 配置非法（迭代次数、阈值等越界）
+  kInvalidInput,        ///< 输入自相矛盾（索引越界、位姿非刚体）
+  kTooFewObservations,  ///< 有效观测不足以约束位姿（少于 3 个）
+  kTooFewPoints,        ///< BA 中没有可优化的地图点
+  kSolverFailure,       ///< 求解器拒绝了初值（法方程无法分解）
+};
+
+/**
+ * @brief 带原因的错误对象。
+ *
+ * 刻意不抛异常：优化失败是运行期的正常分支（跟踪丢失、观测不足都会走到），
+ * 用返回值传递能强迫调用方处理；异常则容易被上层 `catch (...)` 吞掉（违反 R-019）。
+ */
+struct OptimizationError {
+  OptimizationErrorCode code = OptimizationErrorCode::kInvalidInput;
+  std::string message;
+
+  /// 生成便于日志输出的单行文本。
+  [[nodiscard]] std::string describe() const;
+};
+
+/// 优化器配置，默认值与 config/tum_rgbd.yaml 的 Optimization 段一致。
+struct OptimizerConfig {
+  int maxIterations = 20;              ///< 迭代次数上限
+  double convergenceThreshold = 1e-3;  ///< chi2 相对下降低于此值即认为收敛
+  double lambdaInitial = 1e-5;         ///< LM 阻尼初值
+  double huberDelta = 1.0;             ///< Huber 核阈值，单位是归一化坐标下的残差范数
+  bool verbose = false;                ///< 是否让 g2o 打印每次迭代
+};
+
+/// 一条 3D-2D 观测：已知世界点与它在当前帧的原始像素坐标。
+struct PoseObservation {
+  Eigen::Vector3d pointWorld = Eigen::Vector3d::Zero();
+  Eigen::Vector2d pixel = Eigen::Vector2d::Zero();
+};
+
+/// BA 中的一帧：位姿初值 + 是否固定（固定帧只提供约束，不被更新）。
+struct BaFrame {
+  utils::Mat4 pose = utils::identityTransform();
+  bool fixed = false;
+};
+
+/// BA 中的一个地图点：位置初值 + 是否固定。
+struct BaPoint {
+  Eigen::Vector3d position = Eigen::Vector3d::Zero();
+  bool fixed = false;
+};
+
+/// BA 中的一条观测，用下标而不是对象指针引用帧与点，避免优化器依赖 map 模块。
+struct BaObservation {
+  std::size_t frameIndex = 0;
+  std::size_t pointIndex = 0;
+  Eigen::Vector2d pixel = Eigen::Vector2d::Zero();
+};
+
+/// 局部 BA 的输出。
+struct OptimizationResult {
+  std::vector<utils::Mat4> poses;       ///< 与 frames 同序的优化后位姿
+  std::vector<Eigen::Vector3d> points;  ///< 与 points 同序的优化后位置
+  double initialChi2 = 0.0;             ///< 优化前的平方误差和（像素平方）
+  double finalChi2 = 0.0;               ///< 优化后的平方误差和（像素平方）
+  int iterations = 0;                   ///< 实际执行的迭代次数
+  bool converged = false;               ///< 是否因 chi2 收敛而提前结束
+  std::size_t skippedObservations = 0;  ///< 去畸变有效域外被跳过的观测数
+};
+
+/// 单帧位姿精化的结果类型。
+using PoseOutcome = std::variant<utils::Mat4, OptimizationError>;
+
+/// 局部 BA 的结果类型。
+using BaOutcome = std::variant<OptimizationResult, OptimizationError>;
+
+/**
+ * @brief 优化后端抽象。
+ *
+ * 存在抽象层的意义写在 ADR-0004：先用 g2o 跑通系统，后续自研 LM 只需实现本接口，
+ * 上层（跟踪、局部建图）完全不需要改动。
+ */
+class Optimizer {
+ public:
+  virtual ~Optimizer() = default;
+
+  /// 读取当前配置，供上层记录日志或复用到子优化器。
+  [[nodiscard]] virtual const OptimizerConfig& config() const = 0;
+
+  /**
+   * @brief 单帧位姿精化（motion-only BA）：地图点固定，只优化相机位姿。
+   *
+   * @param camera 相机模型，用来把像素去畸变成归一化坐标并取内参。
+   * @param initialPose 位姿初值，通常来自恒速模型预测或 PnP。
+   * @param observations 3D-2D 观测集合；落在畸变有效域外的会被跳过并计数。
+   * @return 精化后的位姿，或带原因的错误。
+   */
+  [[nodiscard]] virtual PoseOutcome refinePose(
+      const camera::Camera& camera, const utils::Mat4& initialPose,
+      const std::vector<PoseObservation>& observations) const = 0;
+
+  /**
+   * @brief 局部 BA：同时优化一组关键帧位姿与它们观测到的地图点。
+   *
+   * @param camera 相机模型，同一批次内所有帧共用（单目系里就是同一台相机）。
+   * @param frames 参与的帧，`fixed` 为真的帧位姿保持不变。
+   * @param points 参与的地图点，`fixed` 为真的点位置保持不变。
+   * @param observations 观测集合；索引越界视为输入错误。
+   * @return 优化结果（含优化后的位姿与点位置），或带原因的错误。
+   */
+  [[nodiscard]] virtual BaOutcome localBundleAdjustment(
+      const camera::Camera& camera, const std::vector<BaFrame>& frames,
+      const std::vector<BaPoint>& points,
+      const std::vector<BaObservation>& observations) const = 0;
+};
+
+/// 校验配置是否合法，返回空字符串表示通过。
+[[nodiscard]] std::string validateConfig(const OptimizerConfig& config);
+
+}  // namespace sfc_slam::optimization

@@ -86,6 +86,26 @@ _Avoid_: 重投影误差
 一种带阻尼的 Gauss-Newton 变体，在梯度下降与 Gauss-Newton 步长间自适应折中，是本项目优化后端的默认求解器。
 _Avoid_: LM、列文伯格-马夸尔特
 
+**Normalized Measurement**:
+观测像素经去畸变后落在 z=1 归一化平面上的坐标。优化器的残差定义在这里而不是像素平面，因为归一化坐标与内参解耦，换相机不用改残差。
+_Avoid_: 归一化坐标、bearing、单位平面坐标
+
+**Pixel Information Matrix**:
+重投影边信息矩阵取 `diag(fx², fy²)`，把归一化平面的残差换算成像素量纲，使 chi² 与鲁棒核阈值可以按像素理解。
+_Avoid_: 权重矩阵、weight
+
+**Robust Kernel Ownership**:
+鲁棒核由「边自己」持有并释放（`Edge::~Edge()` 里 `release`）。因此每条边必须独立 `new`，不能放进外部智能指针再管一次，也不能多边共享同一实例（`setDelta` 是核的成员状态）。
+_Avoid_: 鲁棒核、Huber 权重、loss function
+
+**Pose Convention Boundary**:
+项目内位姿统一为 `T_world_camera`，而 g2o 的 SE3 顶点/重投影约定是 `T_camera_world`。两者在「进出优化器」这一处边界上做一次显式取逆，其余代码不感知 g2o 的方向。
+_Avoid_: 位姿方向、pose direction、坐标转换
+
+**Anchor Frame**:
+BA 中位姿固定的那一帧。它钉住整体平移/旋转的规范自由度，否则 Hessian 奇异、整张图会漂走。
+_Avoid_: 固定帧、fixed frame、基准帧
+
 ### 相机与输入
 
 **RGB-D**:

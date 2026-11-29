@@ -294,11 +294,56 @@ FrameSource ──► Frame(RGB + Depth)
 
 #### 步骤 5.1：Optimizer 抽象 + g2o 实现
 - **目标**：`Optimizer` 抽象，`G2oOptimizer` 实现 PnP（3D-2D）、MotionOnlyBA（固定地图点优化单帧位姿）、LocalBA（优化局部关键帧位姿 + 地图点），LM 求解。
-- **产出**：`src/optimization/optimizer.h`、`src/optimization/g2o_optimizer.h/.cpp`、顶点/边定义 + 单测。
+- **产出**：`src/optimization/optimizer.h/.cpp`、`src/optimization/reprojection_edge.h/.cpp`、`src/optimization/g2o_optimizer.h/.cpp` + 单测（`test/test_optimizer.cpp` 配置与位姿精化、`test/test_optimizer_ba.cpp` 局部 BA、`test/test_reprojection_edge.cpp` 雅可比对拍、`test/optimizer_scene.h` 共享场景、`test/synthetic_geometry.h` 共享几何工具）。
 - **验收标准**：
   - 合成数据：已知真值位姿 + 加噪声，优化后恢复到位姿误差 < 阈值（PnP/MotionOnlyBA）。
   - LocalBA 在少量关键帧 + 地图点上收敛，重投影误差下降。
   - 与直接手写 LM 对拍（或与 g2o 内置解析雅可比数值差分 < 1e-5）。
+  - 位姿不够约束（有效观测 < 3 条）、初值非刚体变换、观测下标越界时必须返回带原因的错误，不做静默钳制。
+  - 相机背后或落在畸变有效域外的观测必须被跳过并计数，不能进入残差。
+- **实施记录**：
+  - **接口吃 `camera::Camera` 而不是只吃内参。** 观测像素是**未去畸变**的原始坐标，
+    归一化平面测量由 `Camera::unproject` 给出。若让调用方自己换算，早晚出现
+    「有人传去畸变后的像素、有人传原始像素」的混用，而这种错误在轨迹上只表现为
+    「精度缓慢劣化」，不会崩。
+  - **重投影边必须自己写，不能用 g2o 的 `EdgeProjectXYZ2UV`。** 那个边只接受单个
+    `focal_length`（隐含 fx == fy），而 TUM 是 fx=517.3 / fy=516.5。取平均会让主点
+    以外的点在 u 方向产生系统性偏差，表现为「BA 收敛了但轨迹一直往外漂」。
+    自写边同时是「解析雅可比 vs 数值差分」这条验收的载体。
+  - **误差定义在归一化平面，信息矩阵取 `diag(fx², fy²)`。** 归一化平面里的
+    「1 个单位」在不同焦距下对应不同像素数；乘上 `diag(fx², fy²)` 后 chi² 的量纲
+    回到像素平方，Huber 的 delta 才能按「像素」直觉地给（默认 1.0 px）。
+  - **项目位姿方向与 g2o 相反，必须在边界转换。** 本项目 `utils::Mat4` 是
+    `T_world_camera`（`X_w = R·X_c + t`）；g2o 的 `VertexSE3Expmap` + 重投影约定是
+    `Y_camera = R·X_w + t`，即 `T_camera_world`。`toSe3Quat` 取逆、`fromSe3Quat`
+    再取逆。不转不会崩，症状是「优化跑满迭代、chi2 纹丝不动」——因为初值把相机
+    放在了完全错误的位置。同理 `isInFront` 必须用 `Rᵀ(X_w − t)`。
+  - **鲁棒核的所有权归边自己。** `OptimizableGraph::Edge::~Edge()` 里调
+    `release(_robustKernel)`，即边会在析构时 delete 它。所以每条边独立
+    `new g2o::RobustKernelHuber()` 交给 `setRobustKernel`，**绝不能**再放进
+    外部的 `unique_ptr` 容器管一次（会 double free，表现为空栈的 0xC0000005）。
+    也不共享同一个核实例：`setDelta` 是核的成员状态，共享后调一次 delta 全部边跟着变形。
+  - **`_jacobianOplusXi/Xj` 是 `Eigen::Map`，只有在 g2o 的 `linearizeOplus(JacobianWorkspace&)`
+    流程里才被 placement-new 分配。** 直接调 `edge.linearizeOplus()`（无参数版）写的是
+    空指针。因此 `ReprojectionEdge` 额外暴露 `jacobianWithRespectToPoint()` /
+    `jacobianWithRespectToPose()` 两个返回普通矩阵的 getter，`linearizeOplus()` 内部
+    改为调它们赋值；单测走 getter，不碰 Map。
+  - **逐轮收敛检测要把 lambda 写回 `setUserLambdaInit`。** 为检查 chi² 相对下降而反复
+    调 `optimizer.optimize(1)` 时，每次进入 `solve` 都以 `iteration == 0` 开头，于是
+    `_currentLambda = computeLambdaInit()` 被重置。若不把上一轮的 `currentLambda()`
+    写回 `setUserLambdaInit()`，自适应阻尼每轮清零，LM 退化成固定阻尼的 Gauss-Newton，
+    在噪声稍大的场景会来回震荡。
+  - **求解器用 `BlockSolverX`（Dynamic）+ `LinearSolverEigen`（SimplicialLLT）。**
+    motion-only BA 没有点顶点、local BA 帧数可变，Dynamic 一份代码覆盖两种形状；
+    不用 CHOLMOD 是为了避免 Windows 上再背一套 SuiteSparse DLL，局部窗口规模下
+    Eigen 的 LLT 够快。
+  - **测试用的 `rotationError` 必须走 `AngleAxisd::angle()`，不能用
+    `acos((trace−1)/2)`。** 后者在夹角趋近 0 时导数发散，双精度 trace 的舍入会被
+    放大成约 1e-8 弧度——于是「已经收敛到机器精度」被断言成「没收敛」。这个坑最初
+    伪装成「优化器把位姿推远了 2.4 米」，实际残差只有 2.1e-8。
+  - **共享场景与确定性随机抽到 `test/optimizer_scene.h`。** 位姿精化与局部 BA 两个
+    测试文件必须用同一套撒点与扰动方式，否则「同样 40 点、同样 0.04m 扰动」在两边
+    含义不同，阈值无法互相参照；同时满足 R-012 的单文件 400 行上限。
 - **回退点**：`tag p5.1-optimizer`。
 
 ---
