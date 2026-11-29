@@ -438,9 +438,20 @@ FrameSource ──► Frame(RGB + Depth)
 
 #### 步骤 7.2：Local BA
 - **目标**：调用 `Optimizer::localBA` 优化当前关键帧及其共视邻域位姿 + 地图点。
-- **产出**：`src/mapping/local_mapper.h/.cpp`（LocalBA 部分）+ 单测。
+- **产出**：`src/mapping/local_ba.h/.cpp` + 单测（计划原文写的是 `local_mapper.h/.cpp` 的 LocalBA 部分，偏离理由见实施记录第 1 条）。
 - **验收标准**：
   - 局部重投影误差优化后下降；与 g2o 直接调用结果一致（对拍）。
+- **实施记录**：
+  - **LocalBA 另开文件 `local_ba.h/.cpp`，没塞进 `local_mapper.h/.cpp`**。计划原意是让它跟三角化共处一个模块文件，但 `local_mapper.cpp` 在 P7.1 结束时已经 319 行，再塞进取窗口 + 组装 + 校验 + 回填的约 280 行会直接撞 R-012。除了行数，两者依赖也不同：三角化是闭式几何，不需要 `sfc_optimization`；LocalBA 的整个存在意义就是那一次 `localBundleAdjustment` 调用。文件分开才能让 `sfc_mapping` 的链接依赖说得清（P7.2 起这个目标才链上 `sfc_optimization`）。模块仍是 mapping，回退点不变。
+  - **窗口分成「自由帧」和「固定帧」两堆，当前关键帧被钉死在自由帧首位**。少任何一边都会退化：全部自由时整窗可以平移旋转而残差不变（BA 的零空间）；全部固定时又什么都没优化。钉住当前关键帧消掉窗口整体的位姿自由度，固定帧（自由帧的共视邻居）把窗口里的点接到地图其余部分——没有它们，窗口可以连同所有点一起缩放而残差同样不变，解会毫无意义地塌陷。`FixedFramesKeepTheirPoses` 断言窗口里至少有一个固定帧，就是防这条退化。
+  - **固定帧与自由帧用同一个 `std::set<std::uint64_t>` 去重**。收集固定帧时要同时做两件事：排除已经成为自由帧的关键帧（否则同一个 KeyFrame 会拿到两个不同的 `BaFrame` 下标，观测被拆到两处），以及固定帧之间去重（两个自由帧可能共享同一个邻居）。这两个职责天然是同一个集合操作，`excluded.insert(id).second` 一次判断同时完成。
+  - **`LocalBaSummary` 保留 `window` / `windowPoints` 的顺序**。这两个 vector 的下标就是交给求解器的 `BaFrame` / `BaPoint` 下标——只有保留它，`MatchesDirectG2oCall` 才能拿同一份输入直调 g2o 再按位比对。若只返回「优化了几帧几个点」这种统计量，对拍就退化成「两边都跑一遍然后比最终地图」，中间任何一步的错位都查不出来。
+  - **求解结果先整体校验，再整体回填（全有或全无）**。`validateResult` 逐帧查 `isRigidTransform`、逐点查 `allFinite`，任何一条不过就整批丢弃、地图一个字节都不改。半途写回的危害是地图进入「部分优化」状态：帧 A 用了新位姿、帧 B 还是旧的，三角化会据此建出错误的点，而且这种损坏不可回滚。`DiscardsNonRigidSolution` 构造一个 `pose(0,0)=2.0` 的非刚体解，断言一帧都没被写回。
+  - **失败路径统一走 `std::variant<LocalBaSummary, OptimizationError>`，不抛异常**。局部优化失败（求解器不收敛、观测全被跳过）在长序列上是正常分支，用异常表达会逼调用方在每个关键帧外面套 try/catch。错误码沿用 `optimization::OptimizationErrorCode`，不另起一套枚举——调用方已经在 `Tracker` 里处理过同一族的错误。
+  - **固定帧只回填「不动」这件事，但仍出现在 summary 里**。`applyResult` 对 `frames[index].fixed` 的帧跳过 `setPose`，却照样 push 进 `window`。理由是诊断：出问题时需要知道窗口究竟覆盖了哪些帧、哪一帧是锚点；如果 summary 只报自由帧，看到「优化了 3 帧」就无从判断锚点在哪。
+  - **观测按「地图点编号升序」组装**。`collectPoints` 用 `std::map<std::uint64_t, ...>` 累积再按序输出，而不是走 `std::unordered_map` 或多轮遍历。求解器对边顺序敏感（LM 的数值路径会变），编号序让同一份地图两跑逐位相同，对拍才有 1e-9 的意义。
+  - **`minObservationsPerPoint` 的下限是 2，不是 1**。只有一条观测的点在 BA 里是纯自由变量：残差只约束它沿射线方向的位置，垂直方向完全无约束，优化会把它推到任意远处。这类点该在 P7.3 被剔除，不该在 P7.2 参与优化。
+  - **`RecordingOptimizer` 作为测试夹具而不是给生产代码留钩子**。对拍需要「交给求解器的原始输入」这份中间产物，但生产路径没有任何理由把它存下来。测试里用装饰器模式包一层 `G2oOptimizer`，既拿到了输入又不污染 `adjustLocalMap` 的签名——这也是 `adjustLocalMap` 吃 `const Optimizer&` 而不是吃具体 `G2oOptimizer` 的直接收益。
 - **回退点**：`tag p7.2-localba`。
 
 #### 步骤 7.3：冗余关键帧/地图点剔除
