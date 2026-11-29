@@ -100,8 +100,8 @@ BA 里的深度先验边（残差 = 深度 - 预测深度），而不是点位�
 - `src/optimization/pose_graph.{h,cpp}`：g2o `VertexSE3` + `EdgeSE3`，锚定首帧。
 - `src/mapping/loop_closure.{h,cpp}`：按帧增量搬位姿与地图点。
 
-测试 7 例（`test_optimization_pose_graph` 3、`test_mapping_loop_closure` 3、
-`test_mapping_loop_detector` 4 —— 合计 10 例，见 CMakeLists 注册）。
+测试 10 例（`test_optimization_pose_graph` 3 + `test_mapping_loop_closure` 3 +
+`test_mapping_loop_detector` 4，均已在 CMakeLists.txt 注册）。
 
 633 帧全量实测：
 
@@ -118,45 +118,39 @@ BA 里的深度先验边（残差 = 深度 - 预测深度），而不是点位�
 
 ---
 
-## 4. 当前工作树状态（**接手第一件事**）
+## 4. 当前状态（已验证，可从这里直接开工）
 
-`git status` 的未提交改动：
+工作树**干净**，P2 闭环已提交：
 
 ```
- M CMakeLists.txt                        # 加闭环源文件 + opencv_calib3d + 3 个测试
- M debug.txt                             # 运行时产物，忽略
- M src/system/module_configs.cpp         # 闭环常量 + fillLoopClosureConfigs + makeOptimizerConfig
- M src/system/module_configs.h           # loopDetector / loopClosureEnabled=false / poseGraph + 声明
- M src/system/stage_timings.{h,cpp}      # 加 loopMillis（第 8 段）
- M src/system/system.cpp                 # Impl 里构造 loopDetector
- M src/system/system_impl.h              # loopDetector 成员 + runLoopClosure 声明
- M src/system/system_mapping.cpp         # runLoopClosure（剔除之后调用）
-?? src/mapping/loop_detector.{h,cpp}
-?? src/mapping/loop_closure.{h,cpp}
-?? src/optimization/pose_graph.{h,cpp}
-?? test/test_mapping_loop_detector.cpp
-?? test/test_mapping_loop_closure.cpp
-?? test/test_optimization_pose_graph.cpp
+921d5d9 feat(loop): P2 闭环检测 + 位姿图 + 地图回写（默认关，RPE 回归 +38% 已记录）
+ed22511 feat(system): P0-2 分段耗时埋点 + P1-1 深度融合开关，Release 构建口径跑进 49 s
 ```
 
-**注意一次事故**：改 `src/system/module_configs.h` 时 node 锚点算错（用了
-`lastIndexOf("\n\n")`）把整个 `ModuleConfigs` 结构体删了，已 `git checkout` 恢复并
-重新用 `edit` 补回三个字段 + `makeOptimizerConfig` 声明。**刚补完，尚未编译验证。**
+提交前已验证（不要再重复怀疑）：
 
-### 立刻要做（按顺序）
+| 检查 | 结果 |
+|---|---|
+| Debug 构建 `build/tmp_build.bat` | `[cmake exit] 0` |
+| 单测 | 96 + 31 + 29 = **156 例全绿** |
+| Release 构建 + 默认配置 633 帧 | 633/633 成功、98 关键帧、53182 点、`WALL 25.69 s` |
+| 默认配置评测 | ATE **0.104906** / RPE 平移 **0.014237** / RPE 旋转 **0.784735°** —— 与优化前基线**逐位一致** |
 
-1. `cmd /c "build\\tmp_build.bat"` → 期望 `[cmake exit] 0`（上一次构建被中断，未验证）。
-2. `cd build/msvc && ./test_mapping.exe && ./test_optimization.exe && ./test_system.exe`
-   → 期望全绿（闭环 10 例 + 原有 9 目标）。
-3. 跑一次默认配置 633 帧（闭环默认关），确认轨迹与基线**逐位一致**
-   （ATE 0.104906 / RPE 0.014237 / 98 关键帧）——这是「闭环代码零影响」的自证。
-4. `git add -A && git commit`（建议信息：
-   `feat(loop): P2 闭环检测 + 位姿图 + 地图回写（默认关，RPE 回归 +38% 已记录）`）。
-5. 写复分析计划 `docs/aegis/plans/2026-11-30-....md`（见下节）。
-6. `rules_update` 记录三条新约定（见 §6）。
-7. 给用户交付对照表 + 达成情况 + 下一步。
+→ 结论：闭环代码在 `loopClosureEnabled = false` 时**行为中性**，可以安全保留在树上。
 
----
+### 事故记录（已修复）
+
+改 `src/system/module_configs.h` 时 node 锚点算错（用了 `lastIndexOf("\n\n")`）
+把整个 `ModuleConfigs` 结构体删了；已 `git checkout` 恢复并用 `edit` 精确补回
+三个字段（`loopDetector` / `loopClosureEnabled = false` / `poseGraph`）与
+`makeOptimizerConfig` 声明。**教训：改头文件用 `edit` 配唯一锚点，别用 lastIndexOf 算范围。**
+
+### 下一步（按顺序）
+
+1. 写复分析计划 `docs/aegis/plans/2026-11-30-....md`（内容见 §5，可直接照抄）。
+2. `rules_update` 记录 §6 的四条新约定。
+3. 按 §5 的 P-A 开工：跟踪侧提质，目标 RPE 减半。
+4. 向用户交付对照表（基线 / P1-1 / Release / 闭环）+ 达成情况 + 新计划链接。
 
 ## 5. 复分析结论（这才是下一步的方向）
 
