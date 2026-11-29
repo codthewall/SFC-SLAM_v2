@@ -456,9 +456,21 @@ FrameSource ──► Frame(RGB + Depth)
 
 #### 步骤 7.3：冗余关键帧/地图点剔除
 - **目标**：剔除观测不足的地图点、冗余关键帧（90% 以上地图点被 ≥3 关键帧观测则剔除）。
-- **产出**：`src/mapping/local_mapper.h/.cpp`（剔除部分）+ 单测。
+- **产出**：`src/mapping/local_culling.h/.cpp` + 单测（计划原文写的是 `local_mapper.h/.cpp` 的剔除部分，偏离理由见实施记录第 1 条）。
 - **验收标准**：
   - 冗余判定命中条件逐条测试；剔除后 Map 与共视图一致。
+- **实施记录**：
+  1. **剔除另开文件 `local_culling.h/.cpp`，没塞进 `local_mapper.h/.cpp`**。`local_mapper.cpp` 在 P7.1 结束时已 319 行，剔除的判定 + 执行约 260 行会撞 R-012；更要紧的是依赖不同：剔除只读 `Map` 的观测与共视接口，既不碰相机也不碰几何，和三角化没有任何共用代码。文件分开后 `local_culling` 不需要新增任何链接依赖，`sfc_mapping` 的链接列表没变。
+  2. **判定与执行分成两层公开函数**：`decideKeyFrameRemoval` 吃一个 `KeyFrameCullingInput` 快照、返回 `KeyFrameCullingDecision`，完全不碰地图。这样四条闸门（坏帧 → 当前帧 → 点数不足 → 比例未达阈值）可以逐条单测，不需要为每条造一张地图；地图层的 `cullMapPoints` / `cullKeyFrames` 只负责「统计快照 → 调判定 → 执行摘除」。
+  3. **闸门顺序是坏帧 → 当前帧 → 点数 → 比例**。坏帧排在当前帧之前：两个标记同时成立时若报「当前帧保留」，调用方就不会清掉这个已失效的帧，地图里留着一条永远不被处理的记录。点数闸门排在比例之前：2 个点全冗余也是 100%，样本太小没有统计意义。
+  4. **比例判据是严格大于 `redundantKeyFrameRatio`，不是大于等于**。等于 0.9 时该帧还有 10% 的点是独有的，摘掉就永久丢了这部分约束；`KeepsWhenRatioEqualsThreshold` 钉住这条边界。
+  5. **`liveObserverCount` 不用 `MapPoint::observationCount()`**。后者是观测条数，包含已判坏的帧；坏帧不再贡献任何约束，把它算进「已充分约束」会让冗余比例虚高，把该保留的帧判成冗余。`IgnoresObservationsFromBadKeyFrames` 与 `SkipsBadObserversWhenCountingSupport` 各钉一侧。
+  6. **先 `setBad()` 再 `erase`，两步都要**。Map 是唯一所有者，`eraseMapPoint` 之后对象立即析构，指针立刻悬垂；`Map` 自己刻意不 `setBad`（`src/map/map.cpp` 注释写明判定属于局部建图）。先置坏让并发的跟踪/邻域查询立刻跳过它，再摘除让地图与共视图收敛。
+  7. **`CullingSummary` 记编号不记指针**。剔除之后 `MapPoint*` / `KeyFrame*` 全部悬垂，`removedMapPointIds` / `removedKeyFrameIds` 用编号才能让调用方安全地回查「这个对象还在不在」（`map.keyFrame(id) == nullptr`）。
+  8. **先摘点再摘帧，顺序不能交换**。先摘点会减小关键帧的有效观测数，反序则判定吃的是含待删点的乐观计数。`CullsPointsThenFrames` 用「点 0 只有第 0 帧观测」把这条钉住：先摘点，第 0 帧才够格被判冗余。
+  9. **一轮剔除不保证收敛，只保证每一步判据成立**。摘掉独有点后，只剩该点观测者的帧也会变冗余并被摘掉，共享点的观测者数随之降到 1。`UnderConstrainedPointsReturnAfterFramePass` 显式钉住这个已知行为，并要求第二轮摘点后归零——把它写成「一轮就该收敛」会让人误以为是 bug 去修一个正确的实现。
+  10. **点数太少时宁可不动地图**。默认 `minKeyFrameObservations = 20`，`SmallMapIsANoOp` 用 2 帧 × 4 点的场景验证：点少到没有统计意义时两条闸门都不放行，`revision()` 不变。
+  11. **测试不能把 `CullingOutcome` 临时对象直接喂给 `cullingSummaryOf`**。本轮踩到过：`cullingSummaryOf(mapping::cullMapPoints(map))` 返回的指针指向临时 variant 内部，语句结束即析构，之后读到的是栈上垃圾（`.size()` 为 0、`describe()` 是乱码、`.front()` 触发 `vector` 断言）。所有用例改成先绑具名 `const mapping::CullingOutcome outcome = ...`。**这是 C++ 里 `variant` + 返回内部指针的通用陷阱，后续任何 `xxxOf(outcome)` 式夹具都按此写法。**
 - **回退点**：`tag p7.3-culling`。
 
 ---

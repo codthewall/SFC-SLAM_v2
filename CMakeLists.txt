@@ -154,11 +154,13 @@ target_link_libraries(sfc_tracking PUBLIC
   opencv_calib3d
 )
 
-# mapping：局部建图（三角化 + 局部 BA）。依赖 map（读写关键帧/地图点与共视图）、
+# mapping：局部建图（三角化 + 局部 BA + 剔除）。依赖 map（读写关键帧/地图点与共视图）、
 # camera（反投影与投影）、utils（SE3 位姿）。三角化本身是闭式解，只有 local_ba
 # 需要 optimization（localBundleAdjustment），所以 P7.2 起这个目标链上 sfc_optimization。
+# P7.3 的 local_culling 只用 map 的读写接口与共视图，不引入新依赖。
 add_library(sfc_mapping
   src/mapping/local_ba.cpp
+  src/mapping/local_culling.cpp
   src/mapping/local_match.cpp
   src/mapping/local_mapper.cpp
   src/mapping/triangulation.cpp
@@ -225,11 +227,14 @@ sfc_add_test(optimization
 sfc_add_test(system test/test_system.cpp)
 
 # mapping：三角化几何（test_triangulation）与局部建图编排（test_local_mapper）职责不同。
-# P7.2 起 LocalBA 的测试也归到这个目标。
+# P7.2 起 LocalBA 的测试也归到这个目标。P7.3 追加 local_culling：判定闸门（..._decisions，
+# 不搭图）与剔除后一致性（..._culling，要搭图）拆两个文件，让两类失败在测试名上就能区分。
 sfc_add_test(mapping
   test/test_triangulation.cpp
   test/test_local_mapper.cpp
   test/test_local_ba.cpp
+  test/test_local_culling_decisions.cpp
+  test/test_local_culling.cpp
 )
 
 # tracking 目前只有初始化；P6.2 起 tracker / motion_model 的测试一起归到这个目标。
