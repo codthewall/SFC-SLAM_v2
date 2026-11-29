@@ -55,6 +55,13 @@ add_library(sfc_utils
 )
 target_link_libraries(sfc_utils PUBLIC sfc_common Eigen3::Eigen)
 
+# camera：相机模型（抽象接口 + 针孔 RGB-D 实现）
+add_library(sfc_camera
+  src/camera/camera.cpp
+  src/camera/pinhole_rgbd_camera.cpp
+)
+target_link_libraries(sfc_camera PUBLIC sfc_common sfc_utils Eigen3::Eigen)
+
 # system：系统编排入口（P0 占位，P8 接入真实模块）
 add_library(sfc_system
   src/system/system.cpp
@@ -87,4 +94,5 @@ endfunction()
 
 # utils 按子主题拆成 so3/se3 两个测试文件，归入同一个 test_utils 目标
 sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
+sfc_add_test(camera test/test_camera.cpp)
 sfc_add_test(system test/test_system.cpp)
