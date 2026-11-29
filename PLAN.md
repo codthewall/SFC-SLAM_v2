@@ -232,7 +232,17 @@ FrameSource ──► Frame(RGB + Depth)
 - **验收标准**：
   - 能按时间戳正确配对 rgb 与 depth；错序/缺失帧按策略处理并记日志。
   - 读出的深度值除以 depthScale 后为米制。
+  - 深度图必须按原样读（16 位量化值不能经 IMREAD_COLOR 压成 8 位）。
+  - 读取失败的帧跳过并计数，不中断整条序列，也不静默丢弃。
 - **回退点**：`tag p3.2-io`。
+
+> **实施记录**
+> - **拆成三层，而不是一个 `tum_rgbd_source.cpp` 全包。** `src/io/frame.h/.cpp` 放 `Frame` 数据契约与 `convertDepthToMeters`（纯像素运算）；`src/io/frame_source.h/.cpp` 放 `associateByTimestamp`（纯配对，不碰磁盘）、`parseTimestampFile` / `parseAssociationsFile`（纯文本解析）、`TumRgbdSource`（才做文件 IO）。这样「配对算错」和「图读不到」是可分辨的失败；纯函数也能穷举边界。
+> - **配对用「枚举候选 + 按差值升序贪心」，不用单遍双指针。** TUM 的 depth 流比 rgb 流早约 15ms、两路时间戳互相交叉，单遍「指针不回退」会把已跳过的条目永久丢弃，起步那几帧直接配不上。候选生成阶段仍用滑窗保证 O(n·k)。并列差值时用时间戳兜底排序，保证同输入必得同输出。
+> - **深度在读取层就换算成米制**（`Frame::depthMeters` 为 CV_32FC1、0 表示无效）。depthScale/depthMin/depthMax 是数据集属性，让每个下游各自换算迟早出现两处阈值不一致，而这种不一致在轨迹上只表现为「莫名其妙的精度下降」。
+> - **深度必须 `IMREAD_UNCHANGED` 读。** TUM 深度 PNG 是 16 位量化值，`IMREAD_COLOR` 会把它压成 8 位，量程直接损失 256 倍。
+> - **踩到的实质 bug：float 除法的边界掉值。** 原先写 `meters /= static_cast<float>(depthScale)` 再用 float 比较范围，结果 `500/5000` 在 float 下略小于 `0.1f`，量程下限那一圈像素被静默裁成无效。改成在 double 里做除法与范围比较后通过。`KeepsBoundaryValues` 这个用例就是钉这条的。
+> - `test_frame_source.cpp` 59 个用例里 34 个属于本步，覆盖：量化值换算、逐像素独立值、范围裁剪、闭区间边界、浮点输入按米制处理、空输入/非法参数/多通道拒绝、时间戳文件解析（注释/空行/字段不足/非数字/空文件/文件缺失）、关联文件解析、配对（最近邻、深度流领先、超容差、竞争取最小差、一对一、空输入、输出排序、并列确定性、负容差）、数据源（正常读取、关联文件优先、损坏帧跳过并计数、目录缺失、时间戳文件缺失、深度参数非法、无法配对）。
 
 ---
 

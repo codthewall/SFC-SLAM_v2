@@ -79,11 +79,13 @@ target_link_libraries(sfc_features PUBLIC
   opencv_calib3d
 )
 
-# io：配置读取、数据源（P3.1 先只放 settings）
+# io：配置读取、数据源（P3.1 settings，P3.2 frame + frame_source）
 # 依赖 camera / features 是因为 Settings 直接持有它们的 Config 值对象——配置层
 # 必须认识下游模块的参数结构，否则调用方还得自己搬一遍字段。
 add_library(sfc_io
   src/io/settings.cpp
+  src/io/frame.cpp
+  src/io/frame_source.cpp
 )
 target_link_libraries(sfc_io PUBLIC
   sfc_common
@@ -91,6 +93,9 @@ target_link_libraries(sfc_io PUBLIC
   sfc_features
   yaml-cpp::yaml-cpp
   fmt::fmt
+  opencv_core
+  opencv_imgproc
+  opencv_imgcodecs
 )
 
 # system：系统编排入口（P0 占位，P8 接入真实模块）
@@ -127,7 +132,7 @@ endfunction()
 sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
 sfc_add_test(camera test/test_camera.cpp)
 sfc_add_test(features test/test_features.cpp test/test_feature_matcher.cpp)
-sfc_add_test(io test/test_settings.cpp)
+sfc_add_test(io test/test_settings.cpp test/test_frame_source.cpp)
 sfc_add_test(system test/test_system.cpp)
 
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是

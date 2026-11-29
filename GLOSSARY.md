@@ -88,6 +88,22 @@ _Avoid_: 深度尺度、depthScale
 使 Brown-Conrady 径向映射 r_d = r(1 + k1 r² + k2 r⁴ + k3 r⁶) 保持单调的归一化半径范围。k2 为较大负值时（TUM freiburg1 的 k2 = -0.9531）该映射在 r ≈ 0.740 处折返，r_d 上界约 0.635；超出上界的像素没有唯一的无畸变坐标，去畸变必须返回空值而不是近似解。
 _Avoid_: 畸变范围、去畸变失败、迭代不收敛
 
+**Frame**:
+一帧已配对、已换算成米制的 RGB-D 输入；`depthMeters` 是 CV_32FC1、0 表示该像素无有效深度。下游只需区分「有效 / 无效」，不必再记一套哨兵值。
+_Avoid_: 图像帧、image pair
+
+**Frame Source**:
+按时间顺序提供 `Frame` 的抽象输入；数据集播放与真实相机都是它的实现，因此替换输入不影响跟踪流程。
+_Avoid_: 数据读取器、reader、dataset loader
+
+**Timestamp Association**:
+把 RGB 流与深度流按最近时间戳配成对的过程：枚举容差内全部候选、按时间差升序贪心取用、每侧条目最多用一次，结果按 RGB 时间戳升序输出。
+_Avoid_: 时间戳对齐、帧同步、sync
+
+**Valid Depth**:
+落在 `[depthMin, depthMax]` 闭区间内的深度值；区间外（含 0 与超量程噪声）统一置 0，表示无效。
+_Avoid_: 有效深度范围、depth mask
+
 ### 架构
 
 **Module**:
