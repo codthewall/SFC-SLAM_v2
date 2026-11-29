@@ -1,0 +1,331 @@
+# SFC-SLAM_v2 实现计划
+
+> 状态：**规划稿 v1**（尚未开始写实现代码）
+> 目标：从零实现一个模块化、可替换、类似 ORB-SLAM3 的视觉 SLAM 库；首版只支持 RGB-D（深度图 + 彩色图），优化用 LM（g2o），单线程、无回环，核心代码用 C++ 完成，真实相机后续再接。
+
+---
+
+## 1. 目标与范围
+
+### 1.1 首版范围（P0–P8 里程碑）
+
+| 维度 | 首版决定 | 依据 |
+| --- | --- | --- |
+| 相机 | 仅 RGB-D（深度图 + 彩色图） | ADR-0006 |
+| 线程模型 | 单线程串行（跟踪 → 局部建图） | ADR-0005 |
+| 特征 | OpenCV ORB | ADR-0003 |
+| 优化 | g2o LM（PnP / MotionOnlyBA / LocalBA） | ADR-0004 |
+| 回环 | 不做（跟踪丢失走占位逻辑） | ADR-0006 |
+| 工具链 | Windows + MSVC + CMake + Ninja + vcpkg | ADR-0001 |
+| 架构 | 模块化抽象接口，可逐块替换 | ADR-0002 |
+| 评测 | 合成数据单测 + TUM RGB-D 数据集 ATE/RPE | Q8 |
+
+### 1.2 明确不在首版范围
+
+- 回环检测与回环闭合、本质图优化（P2 及以后）
+- 单目 / 双目初始化与跟踪
+- 三线程并行（跟踪 / 局部建图 / 回环）
+- 重定位完整实现（首版仅留占位接口）
+- 真实相机 / ROS 接入
+- 自研 FAST/BRIEF/LM（P4 阶段替换）
+
+### 1.3 成功标准（首版里程碑完成时）
+
+1. `cmake --preset` + `cmake --build` 一次通过，`ctest` 全部绿。
+2. 在 TUM RGB-D 序列（如 `freiburg1_xyz`、`freiburg2_desk`）上跑出完整轨迹。
+3. ATE（绝对轨迹误差）数量级对标 ORB-SLAM2/3 RGB-D 报告值（同序列误差相差在一个合理倍率内，首版不做硬性对齐，只记录指标并观察趋势）。
+4. 每个模块都有独立单测，几何/数值模块有对拍测试（R-026）。
+
+---
+
+## 2. 总体架构
+
+### 2.1 模块划分与目录
+
+```
+SFC-SLAM_v2/
+├── src/
+│   ├── system/        # System 编排、Frame、跟踪状态机、Map 生命周期
+│   ├── camera/        # Camera 抽象、PinholeCamera(RGB-D)、畸变模型
+│   ├── features/      # FeatureExtractor 抽象、OrbExtractor(OpenCV)、FeatureMatcher
+│   ├── map/           # MapPoint、KeyFrame、Map、CovisibilityGraph
+│   ├── tracking/      # Tracker、MotionModel、Initializer(RGB-D)、关键帧决策
+│   ├── mapping/       # LocalMapper、三角化、局部 BA、冗余剔除
+│   ├── optimization/  # Optimizer 抽象、G2oOptimizer、顶点/边定义
+│   ├── io/            # Settings(配置加载)、TUM 数据集读取、轨迹写入
+│   └── utils/         # SE3/SO3 数学、计时、随机数
+├── test/              # GoogleTest 单测，test_<module>.cpp 与模块一一对应
+├── config/            # YAML 配置样例（相机内参、ORB 参数、阈值）
+├── docs/              # 计划、ADR、术语表
+├── CMakeLists.txt     # 顶层构建
+├── CMakePresets.json  # 构建预设（msvc/ninja + vcpkg toolchain）
+├── vcpkg.json         # 依赖 manifest
+├── CODE-RULES.md      # 编码约束
+└── GLOSSARY.md        # 领域术语
+```
+
+### 2.2 抽象接口（可替换性的核心，先定接口后写实现）
+
+> 每个接口是「契约」，实现可替换；这是底层框架的骨架，也是后续自研替换 FAST/BRIEF/LM 的边界。
+
+- **`Camera`**：`project3Dto2D` / `unproject2Dto3D` / `distort` / `undistort` / `hasDepth`；实现 `PinholeRgbdCamera`。
+- **`FeatureExtractor`**：`extract(const cv::Mat& img) -> Features`；实现 `OrbExtractor`（OpenCV）。
+- **`Optimizer`**：`solvePnP(...)` / `motionOnlyBA(...)` / `localBA(...)` /（预留 `poseGraphOptimization`）；实现 `G2oOptimizer`。
+- **`FrameSource`**：`next() -> std::optional<Frame>` / `isDone()`；实现 `TumRgbdSource`，未来接真实相机也实现此接口。
+
+### 2.3 数据流（首版单线程）
+
+```
+FrameSource ──► Frame(RGB + Depth)
+                    │
+                    ▼
+            FeatureExtractor ──► 特征点 + 描述子
+                    │
+                    ▼
+               Tracker（恒速模型 → PnP → MotionOnlyBA）
+                    │
+                    ├─ 位姿成功 ─► 关键帧判定 ─► KeyFrame 插入 Map
+                    │                              │
+                    ▼                              ▼
+             (丢失 → 占位)                   LocalMapper（三角化 → LocalBA → 剔除）
+```
+
+### 2.4 关键数据契约（跨模块共享的类型）
+
+- `Frame`：时间戳、RGB/Depth 图、特征点（`KeyPoint`）、描述子、当前位姿、`MapPoint` 关联。
+- `MapPoint`：世界坐标、法向量、描述子、被哪些 `KeyFrame` 观测。
+- `KeyFrame`：位姿、特征、观测的地图点、共视邻接关系。
+- `Map`：`MapPoint` 集合 + `KeyFrame` 集合 + 共视图。
+- 坐标系约定：**世界坐标系为右手系，深度为米制，图像坐标为像素（左上原点）**；写入 GLOSSARY 与代码头注释。
+
+---
+
+## 3. 实施阶段与步骤（每步含验收标准 + 回退点）
+
+> 每步都是「一个原子 commit + 一个 tag」，回退 = `git checkout <tag>` 或 `git reset --hard <tag>`。
+> 只有当前步验收标准**全部满足**才进入下一步；不满足则回退到上一步 tag 修完再进。
+
+### P0 — 工程环境与骨架
+
+#### 步骤 0.1：工具链与依赖就绪
+- **目标**：MSVC Build Tools、CMake、Ninja 装好；clone vcpkg 并 bootstrap；`vcpkg install` OpenCV、Eigen、g2o、yaml-cpp、gtest、spdlog。
+- **产出**：本机可用的工具链 + vcpkg 实例。
+- **验收标准**：
+  - `cl`、`cmake --version`、`ninja --version`、`vcpkg version` 均可用。
+  - `vcpkg install` 六项依赖无报错完成。
+- **回退点**：`tag p0.1-env`（环境本身不入库，仅记录；工具链重装即回退）。
+
+#### 步骤 0.2：工程骨架
+- **目标**：搭好目录结构、`CMakeLists.txt`、`CMakePresets.json`、`vcpkg.json`；一个空 `system` 模块 + 一个 smoke 测试。
+- **产出**：可构建、可测试的空工程。
+- **验收标准**：
+  - `cmake --preset msvc` configure 成功。
+  - `cmake --build --preset msvc` 编译成功。
+  - `ctest` 跑通 1 个 smoke 测试（`test_system.cpp`）。
+- **回退点**：`tag p0.2-skeleton`。
+
+---
+
+### P1 — 数学与相机模型
+
+#### 步骤 1.1：SE3/SO3 数学工具
+- **目标**：封装 Eigen 的 SE3/SO3 运算（旋转、平移、李代数 exp/log、坐标变换、左乘扰动）。
+- **产出**：`src/utils/se3.h` + `test/utils/test_se3.cpp`。
+- **验收标准**：
+  - 对拍测试通过：与 Eigen 解析雅可比数值差分误差 < 1e-5；已知真值变换往返误差 < 1e-9。
+  - 覆盖 exp/log 往返、乘法结合律、扰动求导。
+- **回退点**：`tag p1.1-se3`。
+
+#### 步骤 1.2：相机模型（针孔 + 畸变 + 深度）
+- **目标**：`Camera` 抽象 + `PinholeRgbdCamera` 实现（TUM 标准：fx fy cx cy k1 k2 p1 p2 k3 + depthScale）。
+- **产出**：`src/camera/camera.h`、`src/camera/pinhole_rgbd_camera.h/.cpp` + 单测。
+- **验收标准**：
+  - 投影→反投影往返误差 < 1e-6；畸变/去畸变对拍（合成点已知真值）。
+  - 用 TUM 样例内参构造相机，一个已知 3D 点投影到图像坐标与手算一致。
+- **回退点**：`tag p1.2-camera`。
+
+---
+
+### P2 — 特征提取与匹配
+
+#### 步骤 2.1：特征提取器
+- **目标**：`FeatureExtractor` 抽象 + `OrbExtractor`（OpenCV ORB）实现，输出角点 + 描述子，按 ORB-SLAM3 的四叉树/网格分布方式做特征点均匀化（先用 OpenCV 输出 + 网格筛选取代，后续自研）。
+- **产出**：`src/features/feature_extractor.h`、`src/features/orb_extractor.h/.cpp` + 单测。
+- **验收标准**：
+  - 同一图像两次提取结果一致（确定性）。
+  - 特征点数量在配置目标值 ±合理偏差内；特征点空间分布均匀（分格统计无大块空白）。
+  - 旋转/缩放后的图仍能提取到足够特征（≥ 配置下限）。
+- **回退点**：`tag p2.1-features`。
+
+#### 步骤 2.2：特征匹配器
+- **目标**：描述子匹配（Hamming 距离 + 最近邻距离比）+ 基础矩阵几何校验（RANSAC）。
+- **产出**：`src/features/feature_matcher.h/.cpp` + 单测。
+- **验收标准**：
+  - 两帧已知位姿下匹配点正确率 ≥ 阈值（合成数据对拍）。
+  - 距离比阈值剔除明显错误匹配；RANSAC 内点数与真值一致。
+- **回退点**：`tag p2.2-matcher`。
+
+---
+
+### P3 — 配置与数据输入
+
+#### 步骤 3.1：配置加载
+- **目标**：`Settings` 单例，用 yaml-cpp 读相机内参/畸变、ORB 参数、关键帧阈值、LM 迭代次数。
+- **产出**：`src/io/settings.h/.cpp`、`config/tum_rgbd.yaml` + 单测。
+- **验收标准**：
+  - 解析样例 YAML 无报错，字段与定义一致；缺失字段给出明确错误。
+  - 非法值（负焦距、depthScale=0）报错并拒绝启动。
+- **回退点**：`tag p3.1-settings`。
+
+#### 步骤 3.2：TUM RGB-D 数据集读取器
+- **目标**：`FrameSource` 抽象 + `TumRgbdSource` 实现（读 `rgb.txt`/`depth.txt` 时间戳关联，读图 + 时间戳对齐）。
+- **产出**：`src/io/tum_rgbd_source.h/.cpp` + 单测（用少量合成文件）。
+- **验收标准**：
+  - 能按时间戳正确配对 rgb 与 depth；错序/缺失帧按策略处理并记日志。
+  - 读出的深度值除以 depthScale 后为米制。
+- **回退点**：`tag p3.2-io`。
+
+---
+
+### P4 — 地图数据结构
+
+#### 步骤 4.1：Map / KeyFrame / MapPoint + 共视图
+- **目标**：三个核心数据结构 + 共视图构建与查询（`getBestCovisibilityKeyFrames`、加/删观测）。
+- **产出**：`src/map/map_point.h/.cpp`、`src/map/key_frame.h/.cpp`、`src/map/map.h/.cpp`、`src/map/covisibility_graph.h/.cpp` + 单测。
+- **验收标准**：
+  - 构造/销毁无泄漏（必要时用 sanitizer/内存检查）。
+  - 共视图查询结果与手工构造的观测关系一致；观测增删后图同步更新。
+  - 加锁顺序满足 R-021（Map → KeyFrame → MapPoint）。
+- **回退点**：`tag p4.1-map`。
+
+---
+
+### P5 — 优化后端
+
+#### 步骤 5.1：Optimizer 抽象 + g2o 实现
+- **目标**：`Optimizer` 抽象，`G2oOptimizer` 实现 PnP（3D-2D）、MotionOnlyBA（固定地图点优化单帧位姿）、LocalBA（优化局部关键帧位姿 + 地图点），LM 求解。
+- **产出**：`src/optimization/optimizer.h`、`src/optimization/g2o_optimizer.h/.cpp`、顶点/边定义 + 单测。
+- **验收标准**：
+  - 合成数据：已知真值位姿 + 加噪声，优化后恢复到位姿误差 < 阈值（PnP/MotionOnlyBA）。
+  - LocalBA 在少量关键帧 + 地图点上收敛，重投影误差下降。
+  - 与直接手写 LM 对拍（或与 g2o 内置解析雅可比数值差分 < 1e-5）。
+- **回退点**：`tag p5.1-optimizer`。
+
+---
+
+### P6 — 跟踪
+
+#### 步骤 6.1：RGB-D 初始化（首帧建图）
+- **目标**：首帧作为第一个 `KeyFrame`，用深度反投影生成初始 `MapPoint` 集合。
+- **产出**：`src/tracking/initializer.h/.cpp` + 单测。
+- **验收标准**：
+  - 合成首帧 + 已知深度，反投影出的地图点 3D 坐标与真值一致。
+  - 深度缺失区域的地图点被正确跳过。
+- **回退点**：`tag p6.1-init`。
+
+#### 步骤 6.2：恒速模型 + PnP 跟踪
+- **目标**：恒速运动模型预测初值 → 投影上一关键帧地图点到当前帧 → `solvePnPRansac` → `MotionOnlyBA` 精化位姿。
+- **产出**：`src/tracking/tracker.h/.cpp`、`src/tracking/motion_model.h/.cpp` + 单测。
+- **验收标准**：
+  - 合成连续帧（已知运动），跟踪位姿误差 < 阈值。
+  - 内点数不足时正确判定跟踪失败并进入丢失分支。
+- **回退点**：`tag p6.2-track`。
+
+#### 步骤 6.3：关键帧插入判定
+- **目标**：照搬 ORB-SLAM3 判定：距上关键帧 ≥ N 帧 且 局部建图空闲 且 跟踪质量（地图点比例/内点数）达标。
+- **产出**：`src/tracking/keyframe_decision.h/.cpp` + 单测。
+- **验收标准**：
+  - 边界条件（帧数阈值、建图忙、内点比例）逐条命中测试通过。
+  - 判定输出与配置阈值严格一致。
+- **回退点**：`tag p6.3-keyframe`。
+
+#### 步骤 6.4：跟踪丢失占位
+- **目标**：丢失时置 `LOST` 状态，输出日志，不做重定位（留接口 `relocalize()` 占位）。
+- **产出**：`src/tracking/tracker` 状态机扩展 + 单测。
+- **验收标准**：
+  - 连续丢帧进入 LOST；不崩溃、不产生脏地图；接口可调用且返回「未实现」。
+- **回退点**：`tag p6.4-lost`。
+
+---
+
+### P7 — 局部建图
+
+#### 步骤 7.1：三角化新地图点
+- **目标**：新关键帧与共视关键帧匹配，三角化生成新 `MapPoint`，做深度/重投影/视差校验。
+- **产出**：`src/mapping/local_mapper.h/.cpp`（三角化部分）+ 单测。
+- **验收标准**：
+  - 合成两帧已知位姿 + 匹配，三角化 3D 点与真值误差 < 阈值。
+  - 视差过小/深度异常的匹配被剔除。
+- **回退点**：`tag p7.1-triangulate`。
+
+#### 步骤 7.2：Local BA
+- **目标**：调用 `Optimizer::localBA` 优化当前关键帧及其共视邻域位姿 + 地图点。
+- **产出**：`src/mapping/local_mapper.h/.cpp`（LocalBA 部分）+ 单测。
+- **验收标准**：
+  - 局部重投影误差优化后下降；与 g2o 直接调用结果一致（对拍）。
+- **回退点**：`tag p7.2-localba`。
+
+#### 步骤 7.3：冗余关键帧/地图点剔除
+- **目标**：剔除观测不足的地图点、冗余关键帧（90% 以上地图点被 ≥3 关键帧观测则剔除）。
+- **产出**：`src/mapping/local_mapper.h/.cpp`（剔除部分）+ 单测。
+- **验收标准**：
+  - 冗余判定命中条件逐条测试；剔除后 Map 与共视图一致。
+- **回退点**：`tag p7.3-culling`。
+
+---
+
+### P8 — 系统集成与端到端评测
+
+#### 步骤 8.1：System 编排
+- **目标**：`System` 类串起 FrameSource → Tracking → LocalMapping，管理状态与 Map 生命周期；提供 `TrackRgbd()` 主入口。
+- **产出**：`src/system/system.h/.cpp` + 集成测试。
+- **验收标准**：
+  - 全链路跑通 TUM 短序列不崩溃，输出轨迹文件。
+  - 模块之间只通过抽象接口交互（可替换性验证：换一个 FakeExtractor 能跑）。
+- **回退点**：`tag p8.1-system`。
+
+#### 步骤 8.2：轨迹输出 + TUM 评测
+- **目标**：写 `trajectory.txt`（时间戳 + SE3），用官方 TUM 评测工具 / `evo` 算 ATE 与 RPE，写进结果文件。
+- **产出**：`src/io/trajectory_writer.h/.cpp`、`tools/evaluate.py`（封装 evo 或 tum 工具）+ 结果样例。
+- **验收标准**：
+  - 在 `freiburg1_xyz` 跑出 ATE，数值合理（记录并对照 ORB-SLAM 报告）。
+  - RPE 平移/旋转分量均能输出。
+- **回退点**：`tag p8.2-eval` = 首版里程碑 `v0.1.0`。
+
+---
+
+## 4. Git 版本与回退策略
+
+### 4.1 分支模型
+- 单人开发，`main` 线性推进；每步一个原子 commit。
+- 里程碑结束打 `milestone-<name>` 标签；每步打 `p<phase>.<step>-<name>` 标签。
+
+### 4.2 回退规则
+- 任一步验收不通过 → 不提交该步，`git checkout` 回上一步 tag 修完重做。
+- 已提交但后续发现缺陷 → 新开 `fix/...` 分支修复，回 `main` 合并，打补丁 tag。
+- 关键里程碑（P0/P1/P5/P8）提交前跑完整 `ctest` + 关键序列评测作为「准入门槛」。
+
+### 4.3 提交信息规范
+- 格式：`<type>(<module>): <简述>`，type ∈ {feat, fix, test, refactor, docs, chore}。
+- 首版每个 tag 都在 commit 信息里写清「本步验收标准 + 通过情况」。
+
+---
+
+## 5. 风险与缓解
+
+| 风险 | 影响 | 缓解 |
+| --- | --- | --- |
+| Windows 上 g2o/vcpkg 编译兼容性 | 阻塞 P5 | 步骤 0.1 先验证 g2o 可装；必要时回退到 Ceres（备选，走 ADR-0004 的备选记录） |
+| 首版精度达不到对标 | 里程碑不达标 | 分模块单测定位（P1 相机、P5 优化、P6 跟踪），用合成数据对拍隔离误差来源 |
+| 抽象接口过度设计拖慢进度 | 周期变长 | 接口只覆盖「当前会用到的能力」，预留方法用注释标 `@reserved`，不提前实现 |
+| TUM 序列下载/IO 异常 | 评测受阻 | 步骤 3.2 单测用合成小文件；真实序列作为评测资源不入库（已 gitignore） |
+
+---
+
+## 6. 待确认 / 后续决策（不阻塞开工）
+
+- 评测工具最终选 `evo` 还是 TUM 官方脚本（默认 `evo` + 官方 `evaluate_ate.py` 二者都支持）。
+- 首版 ATE 对标目标是否设硬阈值（默认先只记录观察趋势，不设硬门槛）。
+- 关键帧判定里的 `N`（默认 20 帧）等阈值是否需要用配置暴露（默认全部进 YAML）。
+
+> 以上三项不影响 P0–P5 的推进，可在到达对应步骤前再定。
