@@ -479,11 +479,36 @@ FrameSource ──► Frame(RGB + Depth)
 
 #### 步骤 8.1：System 编排
 - **目标**：`System` 类串起 FrameSource → Tracking → LocalMapping，管理状态与 Map 生命周期；提供 `TrackRgbd()` 主入口。
-- **产出**：`src/system/system.h/.cpp` + 集成测试。
+- **产出**：`src/system/system.h/.cpp`、`src/system/module_configs.h/.cpp`、`src/system/trajectory_sink.h/.cpp`、`src/mapping/local_fuse.h/.cpp` + 集成测试（计划原文只写了 `src/system/system.h/.cpp`，多出的三个文件见实施记录第 1、2 条）。
 - **验收标准**：
   - 全链路跑通 TUM 短序列不崩溃，输出轨迹文件。
   - 模块之间只通过抽象接口交互（可替换性验证：换一个 FakeExtractor 能跑）。
-- **回退点**：`tag p8.1-system`。
+
+- **实施记录**（完成于 2026-11-29）：
+
+  - **`system.cpp` 拆成三个文件，而不是一个**：编排 + 配置投影 + 轨迹落盘的原始写法 568 行，直接撞 R-012。按职责切开后各有独立边界——`module_configs` 只回答「YAML 的哪个字段喂给哪个模块」，`trajectory_sink` 只回答「一行轨迹长什么样、写到哪里」，`system.cpp` 只回答「这些模块按什么顺序调用」。轨迹落盘单独成文件还有额外好处：P8.2 接入评测时改的是 `trajectory_sink`，不用碰编排逻辑。
+
+  - **新增 `src/mapping/local_fuse.h/.cpp`（局部融合），这一步不在计划原文里**。三角化只给「从未建过点的特征」建点；而新关键帧刚插入时一个观测都没有，它看到的地图点全都已存在于旧关键帧上，三角化的伙伴帧占用掩码会把这些特征全部判为「已占用」而跳过。结果是新帧成为一张**空图**：它当参考帧的第一帧就找不到任何对应点。融合补的正是这个缺口——把已有的 3D 点投影到新帧、找半径内最近的空余特征、建立观测。**没有这一步，全链路走不通**，这不是可选的优化。
+
+  - **融合必须能拿到「种子帧」，只靠共视邻居会恒为 0**。这是实现过程中踩到的真实 bug：首版 `fuseNewKeyFrame` 只从 `map.bestCovisibilityKeyFrames(&keyFrame, N)` 取候选，而刚插入的关键帧在共视图里是孤点（没有任何观测 → 没有任何边）→ 候选集恒空 → 融合恒 0。症状是「第 3 帧跟踪失败：可用 3D-2D 对应仅 0 个」，随后 3 帧连续失败转 LOST，且 `mapPointCount()` 归零（初始点只有一个观测者，被 `minObservationsPerPoint = 2` 判为欠约束后全部摘掉）。修法是给 `fuseNewKeyFrame` 加 `const map::KeyFrame* seedFrame` 参数，`System::Impl::insertKeyFrame` 在覆盖 `currentKeyFrame` **之前**先存下 `previousReference` 并传进去。种子帧观测的点正是新帧该继承的那批。
+
+  - **`local_fuse` 与 `local_match` 的取舍**：融合只比像素距离、不比描述子。`MapPoint` 目前不存描述子（它被多帧观测过，本质上是一簇），所以融合只能靠几何。半径默认 4 像素是刻意的**宁可漏挂也不错挂**——漏挂只让这个点少一个观测，错挂会让点绑定到错误像素、后续 BA 把位置拉歪且再也纠不回来。
+
+  - **局部建图四步顺序：融合 → 三角化 → 局部 BA → 剔除，四步都不能换**。融合排第一是因为它决定三角化看到的占用掩码是否完整；三角化必须在 BA 之前（BA 需要新点参与）；剔除放最后，否则会把刚建出来、还没被第二帧观测到的点立刻摘掉。
+
+  - **`FrameStatus` 是七态枚举而不是 bool**。混成一个「成功/失败」分不清「跑完了」「还没初始化」「正在丢」「刚插了关键帧」——调用方和测试都需要区分这几种情况才能定位问题。`trackRgbd` 对空帧返回 `kIdle` 且**不计入 `framesProcessed`**（没处理任何东西），对提取为空返回 `kTrackFailed` 且计入失败（确实处理了，只是没提出来）。
+
+  - **`System::Impl` 用 pimpl 而不是把成员写进头文件**。成员横跨十个模块，写进 `system.h` 会让每个包含它的翻译单元都拖进整条依赖链（尤其 g2o 与 OpenCV），编译时间会翻几倍。代价是 `System` 的拷贝被删除、析构必须在 `.cpp` 里定义。
+
+  - **集成测试必须自己实现 `FrameSource` 与 `FeatureExtractor`，不能开 TUM 数据集**。验收标准之一就是「换 FakeExtractor 能跑」，直接读真实数据集验证的是「某一版数据能跑」，反而绕过了可替换性。`test/system_fixture.h` 用 `ReplayFrameSource` + `SequenceExtractor` + 合成序列（匀速直线平移、所有点在所有帧可见、只给首帧前 120 个点写深度）覆盖全链路；`EmptyFrameSource`/`EmptyExtractor` 覆盖空分支。
+
+  - **合成序列的深度只写在首帧的前 N 个点上是刻意的**。要让「三角化确实建出了初始地图之外的点」这条可断言，必须让一部分点在建图初期没有 3D 位置（首次初始化只建能看到深度的那些），留给后续关键帧去三角化。若所有点首帧就有深度，`TriangulationAddsPointsBeyondTheInitialMap` 就永远测不出东西。
+
+  - **集成测试里 `redundantKeyFrameRatio = 1.0`**。剔除判据是「冗余比例严格大于阈值」，取 1.0 即永不摘帧，这样流水线测试才能断言「插入几帧地图里就有几帧」。剔除规则本身由 `test_local_culling*` 两条文件逐条覆盖，不需要在集成测试里重复。
+
+  - **踩过的坑：`spdlog` 必须在每个 include 了它的目标里显式链接**。`sfc_tracking`/`sfc_mapping` 的翻译单元 include 了 `<spdlog/spdlog.h>` 但 CMake 里没链 `spdlog::spdlog`，那些 TU 会退回 **header-only 模式**并把函数编译成非内联强符号；一旦同一可执行文件里既有 header-only 又有编译版库，链接期必然 `LNK2005: default_logger_raw 已经在 ... 中定义`（一次报 6 个符号）。修法是给 `sfc_tracking` 补 `spdlog::spdlog`。
+
+  - **回退点**：`tag p8.1-system`。
 
 #### 步骤 8.2：轨迹输出 + TUM 评测
 - **目标**：写 `trajectory.txt`（时间戳 + SE3），用官方 TUM 评测工具 / `evo` 算 ATE 与 RPE，写进结果文件。

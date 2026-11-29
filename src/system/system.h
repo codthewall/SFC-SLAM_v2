@@ -2,54 +2,171 @@
 
 /**
  * @file system.h
- * @brief 系统编排入口：串起 FrameSource → Tracking → LocalMapping。
+ * @brief 系统编排入口：串起 FrameSource → Tracking → LocalMapping → 剔除。
  *
- * P0 阶段只有骨架：能构造、能查询版本、能优雅退出。真正的跟踪与建图在
- * P6 / P7 阶段接入，本类的方法签名在此阶段即为最终形态，避免后续返工。
+ * 分工：各模块（initializer / motion model / tracker / session / local mapper /
+ * local BA / culling）都只回答自己那一个问题，本类负责**决定调用顺序**和
+ * **持有跨帧状态**（当前参考关键帧、距上次插帧的帧数、位姿历史、轨迹）。
+ *
+ * 为什么编排单独一层而不是让 Tracking 直接调 LocalMapping：单线程首版里两者
+ * 顺序固定，但顺序本身是需要被检查的知识——「先三角化再优化再剔除」写错的
+ * 症状是精度悄悄变差，不会崩溃。把它集中在一处、并在集成测试里钉住，比散落
+ * 在各模块里更可靠。
+ *
+ * 可替换性：`SystemDependencies` 允许注入帧源、特征提取器与优化后端。集成测试
+ * 用一个不碰磁盘的合成帧源 + 假提取器跑完整条链路，验证模块间只通过抽象接口
+ * 交互（PLAN P8.1 的验收之一）。
  */
 
+#include <cstddef>
+#include <memory>
 #include <string>
+#include <vector>
+
+#include "io/frame.h"
+#include "io/frame_source.h"
+#include "io/settings.h"
+#include "system/trajectory_sink.h"
+#include "utils/se3.h"
+
+namespace sfc_slam::features {
+class FeatureExtractor;
+}
+
+namespace sfc_slam::optimization {
+class Optimizer;
+}
 
 namespace sfc_slam::system {
 
 /**
+ * @brief 一帧处理后的走向。
+ *
+ * 刻意把「初始化」「跟踪成功」「插了关键帧」「跟丢」「单帧失败」分开：它们在
+ * 轨迹上的含义完全不同——前三个都产出位姿，后两个不产出，而「插了关键帧」还
+ * 额外意味着地图结构变了。混成一个 bool，日志里就分不清「跑完了」和「全在丢」。
+ */
+enum class FrameStatus {
+  kIdle,                  ///< 系统已关闭，或输入是空帧，本帧未做任何事
+  kInitialized,           ///< 首帧建立初始地图
+  kTracked,               ///< 跟踪成功，未插入关键帧
+  kKeyFrameInserted,      ///< 跟踪成功且插入了关键帧（地图结构已变化）
+  kTrackFailed,           ///< 本帧跟踪失败，但会话仍在 TRACKING
+  kInitializationFailed,  ///< 初始化尚未成功（深度不足、特征不足）
+  kLost,                  ///< 会话已判丢失，本帧不做跟踪
+};
+
+/// 一帧的处理报告。
+struct FrameReport {
+  /// 本帧走向。
+  FrameStatus status = FrameStatus::kIdle;
+  /// 内点数（仅跟踪成功时有意义）。
+  std::size_t inlierCount = 0;
+  /// 一句话说明，失败时是原因，成功时是结果摘要。
+  std::string message = "";
+};
+
+/**
+ * @brief 可注入的外部依赖。
+ *
+ * 三项全部为空时由 `System` 按配置自行创建；测试只替换需要控制的那一项。
+ * 帧源是 `unique_ptr`（独占，不可共享），提取器与后端是 `shared_ptr<const>`
+ * （无状态、可共享，且 `const` 保证注入后不被改动）。
+ */
+struct SystemDependencies {
+  /// 帧数据源；为空则按 `dataSource` 段配置打开 TUM 数据集。
+  std::unique_ptr<io::FrameSource> frameSource;
+  /// 特征提取器；为空则按 `orbExtractor` 段配置创建 ORB 提取器。
+  std::shared_ptr<const features::FeatureExtractor> extractor;
+  /// 优化后端；为空则创建 g2o LM 后端。
+  std::shared_ptr<const optimization::Optimizer> optimizer;
+};
+
+/**
  * @brief SLAM 系统总入口。
  *
- * 生命周期：构造（加载配置）→ 逐帧调用 trackNext() → shutdown()。
- * 所有耗时资源（地图、优化器）由本类持有，外部只看到这一层。
+ * 生命周期：构造（加载配置）→ 逐帧 `trackRgbd()` 或循环 `trackNext()`
+ * → `shutdown()`（写出轨迹）。地图、相机、优化器都由本类持有。
  */
 class System {
  public:
   /**
-   * @brief 用配置文件路径构造系统。
+   * @brief 用配置文件路径构造，帧源 / 提取器 / 后端全部按配置自建。
    * @param settingsPath YAML 配置文件路径。
-   * @return 构造成功返回 System 实例；配置非法时抛出带原因的异常。
+   * @throw std::invalid_argument 路径为空、配置非法、或相机参数非法。
    */
   explicit System(std::string settingsPath);
+
+  /**
+   * @brief 用已加载的配置构造，允许注入依赖。
+   * @param settings 全量配置。
+   * @param dependencies 可选的外部依赖，未提供的项按配置自建。
+   * @throw std::invalid_argument 相机参数非法（内参非正等）。
+   */
+  explicit System(io::Settings settings, SystemDependencies dependencies = {});
 
   ~System();
 
   System(const System&) = delete;
   System& operator=(const System&) = delete;
 
+  /// 当前生效的配置。
+  [[nodiscard]] const io::Settings& settings() const;
+
   /**
-   * @brief 处理下一帧。
-   * @return 还有帧可处理返回 true；数据源耗尽返回 false。
+   * @brief 处理一帧 RGB-D 数据（主入口）。
+   *
+   * 首帧用于初始化（建立世界坐标系与初始地图点）；之后逐帧跟踪，跟踪成功时
+   * 按判定结果插入关键帧并跑局部建图（三角化 → 局部 BA → 剔除）。
+   *
+   * @param frame 已配对、深度已换算成米制的一帧。
+   * @return 本帧走向与原因，不抛异常——单帧失败是运行期正常分支。
+   */
+  [[nodiscard]] FrameReport trackRgbd(const io::Frame& frame);
+
+  /**
+   * @brief 从帧源取一帧并处理。
+   * @return 还有帧被处理返回 true；数据源耗尽（或没有数据源）返回 false。
    */
   bool trackNext();
 
   /**
-   * @brief 释放资源并写出轨迹。
+   * @brief 写出轨迹并释放资源。幂等。
    */
   void shutdown();
 
-  /**
-   * @brief 返回当前系统版本串，用于冒烟验证。
-   */
+  /// 当前系统版本串。
   [[nodiscard]] std::string version() const;
 
+  /// 是否已用首帧完成初始化。
+  [[nodiscard]] bool initialized() const;
+
+  /// 会话是否已判丢失。
+  [[nodiscard]] bool lost() const;
+
+  /// 已处理的帧数。
+  [[nodiscard]] std::size_t framesProcessed() const;
+
+  /// 跟踪成功（含插入关键帧）的帧数。
+  [[nodiscard]] std::size_t framesTracked() const;
+
+  /// 跟踪失败或初始化失败的帧数。
+  [[nodiscard]] std::size_t framesFailed() const;
+
+  /// 地图中的关键帧数。
+  [[nodiscard]] std::size_t keyFrameCount() const;
+
+  /// 地图中的地图点数。
+  [[nodiscard]] std::size_t mapPointCount() const;
+
+  /// 已记录的轨迹（每次跟踪成功追加一行）。
+  [[nodiscard]] const std::vector<TrajectoryEntry>& trajectory() const;
+
  private:
-  std::string mSettingsPath;
+  /// 全部可变状态的实现细节，定义在 .cpp 里（避免头文件暴露十个模块）。
+  struct Impl;
+
+  std::unique_ptr<Impl> mImpl;
   bool mShutdown = false;
 };
 

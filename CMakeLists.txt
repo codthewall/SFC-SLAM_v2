@@ -152,6 +152,10 @@ target_link_libraries(sfc_tracking PUBLIC
   Eigen3::Eigen
   opencv_core
   opencv_calib3d
+  # spdlog 必须显式链：vcpkg 的 spdlog 目标会带上 SPDLOG_COMPILED_LIB 定义，
+  # 不链的翻译单元会退回 header-only 模式，把这些函数编译成非内联的强符号；
+  # 一旦同一个可执行文件里既有 header-only 又有编译版，链接期必然 LNK2005。
+  spdlog::spdlog
 )
 
 # mapping：局部建图（三角化 + 局部 BA + 剔除）。依赖 map（读写关键帧/地图点与共视图）、
@@ -161,6 +165,7 @@ target_link_libraries(sfc_tracking PUBLIC
 add_library(sfc_mapping
   src/mapping/local_ba.cpp
   src/mapping/local_culling.cpp
+  src/mapping/local_fuse.cpp
   src/mapping/local_match.cpp
   src/mapping/local_mapper.cpp
   src/mapping/triangulation.cpp
@@ -177,11 +182,29 @@ target_link_libraries(sfc_mapping PUBLIC
   spdlog::spdlog
 )
 
-# system：系统编排入口（P0 占位，P8 接入真实模块）
+# system：系统编排入口。P8.1 起真正串起整条链路，因此它依赖全部下游模块：
+# io（配置与数据源）、camera（相机模型）、features（提取器抽象）、map（地图）、
+# tracking（初始化/跟踪/会话/关键帧判定）、mapping（三角化/局部 BA/剔除）、
+# optimization（后端）。依赖方向仍然单向：下游模块都不知道 system 的存在。
 add_library(sfc_system
+  src/system/module_configs.cpp
   src/system/system.cpp
+  src/system/trajectory_sink.cpp
 )
-target_link_libraries(sfc_system PUBLIC sfc_common sfc_utils spdlog::spdlog)
+target_link_libraries(sfc_system PUBLIC
+  sfc_common
+  sfc_utils
+  sfc_io
+  sfc_camera
+  sfc_features
+  sfc_map
+  sfc_tracking
+  sfc_mapping
+  sfc_optimization
+  Eigen3::Eigen
+  opencv_core
+  spdlog::spdlog
+)
 
 # ---------------------------------------------------------------------------
 # 可执行文件
