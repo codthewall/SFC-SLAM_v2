@@ -1,6 +1,6 @@
 /**
  * @file test_keyframe_decision.cpp
- * @brief 关键帧插入判定的单测：三条闸门逐条命中 + 阈值边界。
+ * @brief 关键帧插入判定的单测：c1（时间）/ c2（跟踪变弱）/ c3（内点质量）逐条命中 + 阈值边界。
  */
 
 #include "tracking/keyframe_decision.h"
@@ -19,12 +19,15 @@ using tracking::KeyFrameDecisionConfig;
 using tracking::KeyFrameDecisionInput;
 using tracking::KeyFrameDecisionReason;
 
-/// 三条闸门全部通过的输入（默认阈值 20 帧 / 0.9 / 0.25）。
+/// 三条闸门全部通过的输入（默认阈值 20 帧 / 0.9 / 15 点 / 0.25）。
+///
+/// 注意「通过」的含义：跟踪比例 **0.5 低于 0.9**——按 c2 的语义，跟踪变弱
+/// 才是插入的理由，所以这组数据是「该插」而不是「跟踪很健康」。
 [[nodiscard]] KeyFrameDecisionInput acceptedInput() {
   KeyFrameDecisionInput input;
   input.framesSinceLastKeyFrame = 20;
   input.localMappingIdle = true;
-  input.trackedMapPoints = 90;
+  input.trackedMapPoints = 50;
   input.referenceMapPoints = 100;
   input.inlierCount = 50;
   input.correspondenceCount = 100;
@@ -35,7 +38,8 @@ using tracking::KeyFrameDecisionReason;
 [[nodiscard]] KeyFrameDecisionConfig lenientConfig() {
   KeyFrameDecisionConfig config;
   config.minFramesBetweenKeyFrames = 1;
-  config.minTrackedRatio = 0.0;
+  config.maxTrackedRatio = 1.0;
+  config.minTrackedPoints = 1;
   config.minInlierRatio = 0.0;
   return config;
 }
@@ -47,28 +51,78 @@ using tracking::KeyFrameDecisionReason;
 
 // ---------------------------------------------------------------- 正常路径
 
-/// 三条闸门都满足时必须插入。
+/// c1、c2、c3 都满足时必须插入。
 TEST(KeyFrameDecision, AcceptsWhenAllGatesPass) {
   const KeyFrameDecision decision = decideDefault(acceptedInput());
   EXPECT_TRUE(decision.insert);
   EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kAccepted);
-  EXPECT_DOUBLE_EQ(decision.trackedRatio, 0.9);
+  EXPECT_DOUBLE_EQ(decision.trackedRatio, 0.5);
   EXPECT_DOUBLE_EQ(decision.inlierRatio, 0.5);
 }
 
-/// 比例刚好等于阈值（闭区间下界）时应通过——阈值是「不低于」而非「高于」。
-TEST(KeyFrameDecision, RatiosEqualThresholdStillAccepted) {
+// ---------------------------------------------------------------- c2：跟踪变弱
+
+/// 跟踪比例刚好等于阈值时不算「变弱」，不插——阈值是「严格低于」。
+///
+/// 这条是整组测试里最容易被改坏的一条：把 `<` 写成 `<=`，跟踪健康度刚好
+/// 卡在 0.9 的地面上会一直插帧；反过来把方向写反成「>= 才插」，则跟踪一旦
+/// 变弱就再也不插，参考帧永远是旧的。
+TEST(KeyFrameDecision, DoesNotInsertWhenTrackingExactlyAtThreshold) {
   KeyFrameDecisionInput input = acceptedInput();
-  input.trackedMapPoints = 90;   // 0.90 == minTrackedRatio
-  input.inlierCount = 25;        // 0.25 == minInlierRatio
+  input.trackedMapPoints = 90;  // 0.90 == maxTrackedRatio，不算变弱
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTrackingStillStrong);
+  EXPECT_DOUBLE_EQ(decision.trackedRatio, 0.9);
+}
+
+/// **方向回归**：跟踪越健康越不该插帧。
+///
+/// 若实现把 c2 读成「跟踪健康才配插帧」，这条会失败：满比例 100/100 会被判插入。
+TEST(KeyFrameDecision, HealthyTrackingNeverInsertsByItself) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 100;  // 100%
+  input.referenceMapPoints = 100;
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTrackingStillStrong);
+}
+
+/// 跟踪点太少时比例不可信：5/20 = 0.25 看着「变弱」，但 5 个点定不住位姿，不插。
+TEST(KeyFrameDecision, IgnoresWeakRatioWhenTooFewPoints) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 5;
+  input.referenceMapPoints = 20;
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTrackingStillStrong);
+}
+
+/// 跟踪点数刚好等于下限时已可采信，比例达标就应判「变弱」。
+TEST(KeyFrameDecision, AcceptsTrackingCountAtLowerBound) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 15;  // == minTrackedPoints
+  input.referenceMapPoints = 100;
+  input.inlierCount = 50;
   const KeyFrameDecision decision = decideDefault(input);
   EXPECT_TRUE(decision.insert);
   EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kAccepted);
 }
 
-// ---------------------------------------------------------------- 闸门 1：帧数
+/// 参考帧没有可见地图点时 c2 无从判断，不能当作「变弱」放行。
+TEST(KeyFrameDecision, RejectsWhenReferenceHasNoMapPoints) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 0;
+  input.referenceMapPoints = 0;
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTrackingStillStrong);
+  EXPECT_DOUBLE_EQ(decision.trackedRatio, 0.0);
+}
 
-/// 差一帧不足时必须拦下，且原因必须是 kTooSoon。
+// ---------------------------------------------------------------- c1：帧数
+
+/// 跟踪确实变弱，但帧数差一帧不足时必须拦下，且原因必须是 kTooSoon。
 TEST(KeyFrameDecision, RejectsWhenOneFrameTooSoon) {
   KeyFrameDecisionInput input = acceptedInput();
   input.framesSinceLastKeyFrame = 19;
@@ -77,19 +131,76 @@ TEST(KeyFrameDecision, RejectsWhenOneFrameTooSoon) {
   EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooSoon);
 }
 
-/// 帧数闸门优先于建图忙：两条都不满足时报帧数。
-TEST(KeyFrameDecision, FrameGateTakesPrecedenceOverMappingBusy) {
+/// c2 优先于 c1：跟踪仍然健康时，即使帧数早就够了也不插。
+///
+/// 这钉住的是闸门顺序。若把 c1 判在前面，日志会一直报「帧数不足」，
+/// 读日志的人会去调帧数阈值，而真正的原因是跟踪根本不需要新参考帧。
+TEST(KeyFrameDecision, WeakTrackingCheckTakesPrecedenceOverFrameCount) {
   KeyFrameDecisionInput input = acceptedInput();
   input.framesSinceLastKeyFrame = 0;
+  input.trackedMapPoints = 100;  // 跟踪健康
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTrackingStillStrong);
+}
+
+// ---------------------------------------------------------------- c1b：强制上限
+
+/// 跟踪一直健康、c2 永远不成立时，到达强制上限必须兜底插帧。
+///
+/// 这是 P8.2 端到端跑 TUM desk2 时暴露的真实缺陷：没有这条兜底，只要跟踪
+/// 顺畅就永远不插帧，参考帧恒为首帧、视差恒为零，跟踪一滑出首帧视野就永久
+/// 丢失（实测只活 49 帧）。
+TEST(KeyFrameDecision, ForcesInsertWhenMaxIntervalReached) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 100;  // 跟踪完全健康，c2 不成立
+  input.referenceMapPoints = 100;
+  input.framesSinceLastKeyFrame = 30;  // == maxFramesBetweenKeyFrames
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_TRUE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kForcedByMaxInterval);
+}
+
+/// 差一帧不到上限时仍不插，且原因必须是「跟踪仍然充分」而非「帧数不足」。
+TEST(KeyFrameDecision, DoesNotForceOneFrameBeforeMaxInterval) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 100;
+  input.referenceMapPoints = 100;
+  input.framesSinceLastKeyFrame = 29;
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTrackingStillStrong);
+}
+
+/// 强制插帧不是免检通行证：内点质量不达标时照样拦下。
+///
+/// 位姿不可靠时插进去的关键帧会把错位观测写进地图，比不插更糟。
+TEST(KeyFrameDecision, ForcedInsertStillHonoursInlierQuality) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 100;
+  input.referenceMapPoints = 100;
+  input.framesSinceLastKeyFrame = 30;
+  input.inlierCount = 10;  // 0.1 < 0.25
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooFewInliers);
+}
+
+/// 强制插帧也要等建图线程空出来，否则只是把关键帧堆在队列里。
+TEST(KeyFrameDecision, ForcedInsertStillWaitsForIdleMapper) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.trackedMapPoints = 100;
+  input.referenceMapPoints = 100;
+  input.framesSinceLastKeyFrame = 30;
   input.localMappingIdle = false;
   const KeyFrameDecision decision = decideDefault(input);
   EXPECT_FALSE(decision.insert);
-  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooSoon);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kMappingBusy);
 }
 
-// ---------------------------------------------------------------- 闸门 2：建图忙
+// ---------------------------------------------------------------- 建图忙
 
-/// 帧数够但建图忙时必须拦下。
+/// c1、c2 都过了但建图忙时必须拦下。
 TEST(KeyFrameDecision, RejectsWhenLocalMappingBusy) {
   KeyFrameDecisionInput input = acceptedInput();
   input.localMappingIdle = false;
@@ -98,29 +209,9 @@ TEST(KeyFrameDecision, RejectsWhenLocalMappingBusy) {
   EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kMappingBusy);
 }
 
-// ---------------------------------------------------------------- 闸门 3：跟踪质量
+// ---------------------------------------------------------------- c3：内点质量
 
-/// 跟踪比例差一点不足时必须拦下。
-TEST(KeyFrameDecision, RejectsWhenTrackedRatioBelowThreshold) {
-  KeyFrameDecisionInput input = acceptedInput();
-  input.trackedMapPoints = 89;  // 0.89 < 0.90
-  const KeyFrameDecision decision = decideDefault(input);
-  EXPECT_FALSE(decision.insert);
-  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooFewTracked);
-}
-
-/// 参考帧一个可见点都没有时，0/0 不能算作「比例达标」而放行。
-TEST(KeyFrameDecision, RejectsWhenReferenceHasNoMapPoints) {
-  KeyFrameDecisionInput input = acceptedInput();
-  input.trackedMapPoints = 0;
-  input.referenceMapPoints = 0;
-  const KeyFrameDecision decision = decideDefault(input);
-  EXPECT_FALSE(decision.insert);
-  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooFewTracked);
-  EXPECT_DOUBLE_EQ(decision.trackedRatio, 0.0);
-}
-
-/// 跟踪比例过了但内点比例差一点时必须拦下。
+/// 跟踪变弱且帧数够，但内点比例差一点时必须拦下。
 TEST(KeyFrameDecision, RejectsWhenInlierRatioBelowThreshold) {
   KeyFrameDecisionInput input = acceptedInput();
   input.inlierCount = 24;  // 0.24 < 0.25
@@ -129,7 +220,16 @@ TEST(KeyFrameDecision, RejectsWhenInlierRatioBelowThreshold) {
   EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooFewInliers);
 }
 
-/// 没有任何 3D-2D 对应时，内点比例无意义，同样不能放行。
+/// 内点比例刚好等于阈值应通过——阈值是「不低于」而非「高于」。
+TEST(KeyFrameDecision, InlierRatioEqualThresholdStillAccepted) {
+  KeyFrameDecisionInput input = acceptedInput();
+  input.inlierCount = 25;  // 0.25 == minInlierRatio
+  const KeyFrameDecision decision = decideDefault(input);
+  EXPECT_TRUE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kAccepted);
+}
+
+/// 没有任何 3D-2D 对应时，内点比例无意义，不能放行。
 TEST(KeyFrameDecision, RejectsWhenNoCorrespondences) {
   KeyFrameDecisionInput input = acceptedInput();
   input.inlierCount = 0;
@@ -140,41 +240,32 @@ TEST(KeyFrameDecision, RejectsWhenNoCorrespondences) {
   EXPECT_DOUBLE_EQ(decision.inlierRatio, 0.0);
 }
 
-/// 跟踪质量闸门先于内点闸门：两条都不满足时报跟踪比例。
-TEST(KeyFrameDecision, TrackedGateTakesPrecedenceOverInlierGate) {
-  KeyFrameDecisionInput input = acceptedInput();
-  input.trackedMapPoints = 10;  // 0.10
-  input.inlierCount = 1;        // 0.01
-  const KeyFrameDecision decision = decideDefault(input);
-  EXPECT_FALSE(decision.insert);
-  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooFewTracked);
-}
-
 // ---------------------------------------------------------------- 阈值独立性
 
-/// 自定义阈值必须被如实采用：把内点下限提到 0.6，同一输入应从通过变为拦下。
+/// 自定义阈值必须被如实采用：把跟踪比例阈值压到 0.2，同一输入（0.5）应从
+/// 「变弱」变成「仍然充分」。
 TEST(KeyFrameDecision, CustomThresholdsAreHonored) {
   KeyFrameDecisionConfig config;
   config.minFramesBetweenKeyFrames = 1;
-  config.minTrackedRatio = 0.5;
-  config.minInlierRatio = 0.6;
+  config.maxTrackedRatio = 0.2;
+  config.minInlierRatio = 0.1;
   const KeyFrameDecider decider{config};
 
   KeyFrameDecisionInput input = acceptedInput();
   input.framesSinceLastKeyFrame = 1;
   const KeyFrameDecision decision = decider.decide(input);
   EXPECT_FALSE(decision.insert);
-  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooFewInliers);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTrackingStillStrong);
 }
 
-/// 全零阈值的配置下，只要分母非零就应通过——验证闸门确实只比阈值。
-TEST(KeyFrameDecision, ZeroThresholdsAcceptAnyNonEmptyInput) {
+/// 全 1 的跟踪比例阈值下，只要比例严格低于 1 就算变弱——验证闸门确实只比阈值。
+TEST(KeyFrameDecision, ThresholdOfOneAcceptsAnyDrop) {
   KeyFrameDecisionInput input = acceptedInput();
   input.framesSinceLastKeyFrame = 1;
-  input.trackedMapPoints = 1;
-  input.referenceMapPoints = 1000;
-  input.inlierCount = 1;
-  input.correspondenceCount = 1000;
+  input.trackedMapPoints = 99;  // 0.99 < 1.0
+  input.referenceMapPoints = 100;
+  input.inlierCount = 99;
+  input.correspondenceCount = 100;
   const KeyFrameDecision decision = KeyFrameDecider{lenientConfig()}.decide(input);
   EXPECT_TRUE(decision.insert);
 }
@@ -183,11 +274,15 @@ TEST(KeyFrameDecision, ZeroThresholdsAcceptAnyNonEmptyInput) {
 TEST(KeyFrameDecision, ConfigIsReturnedVerbatim) {
   KeyFrameDecisionConfig config;
   config.minFramesBetweenKeyFrames = 7;
-  config.minTrackedRatio = 0.33;
+  config.maxFramesBetweenKeyFrames = 11;
+  config.maxTrackedRatio = 0.33;
+  config.minTrackedPoints = 42;
   config.minInlierRatio = 0.44;
   const KeyFrameDecider decider{config};
   EXPECT_EQ(decider.config().minFramesBetweenKeyFrames, 7);
-  EXPECT_DOUBLE_EQ(decider.config().minTrackedRatio, 0.33);
+  EXPECT_EQ(decider.config().maxFramesBetweenKeyFrames, 11);
+  EXPECT_DOUBLE_EQ(decider.config().maxTrackedRatio, 0.33);
+  EXPECT_EQ(decider.config().minTrackedPoints, 42);
   EXPECT_DOUBLE_EQ(decider.config().minInlierRatio, 0.44);
 }
 
@@ -199,6 +294,16 @@ TEST(KeyFrameDecision, DescribeMentionsTheReason) {
   accepted.reason = KeyFrameDecisionReason::kAccepted;
   EXPECT_NE(accepted.describe().find("插入"), std::string::npos);
 
+  KeyFrameDecision forced;
+  forced.reason = KeyFrameDecisionReason::kForcedByMaxInterval;
+  EXPECT_NE(forced.describe().find("强制上限"), std::string::npos);
+  // 强制插帧与常规插入的文案必须能区分，否则日志里看不出这一帧是被兜底塞进来的。
+  EXPECT_NE(forced.describe(), accepted.describe());
+
+  KeyFrameDecision strong;
+  strong.reason = KeyFrameDecisionReason::kTrackingStillStrong;
+  EXPECT_NE(strong.describe().find("充分"), std::string::npos);
+
   KeyFrameDecision tooSoon;
   tooSoon.reason = KeyFrameDecisionReason::kTooSoon;
   EXPECT_NE(tooSoon.describe().find("帧数"), std::string::npos);
@@ -206,10 +311,6 @@ TEST(KeyFrameDecision, DescribeMentionsTheReason) {
   KeyFrameDecision busy;
   busy.reason = KeyFrameDecisionReason::kMappingBusy;
   EXPECT_NE(busy.describe().find("建图"), std::string::npos);
-
-  KeyFrameDecision tracked;
-  tracked.reason = KeyFrameDecisionReason::kTooFewTracked;
-  EXPECT_NE(tracked.describe().find("地图点"), std::string::npos);
 
   KeyFrameDecision inliers;
   inliers.reason = KeyFrameDecisionReason::kTooFewInliers;
@@ -225,10 +326,34 @@ TEST(KeyFrameDecision, RejectsZeroFrameInterval) {
   EXPECT_THROW(KeyFrameDecider{config}, std::invalid_argument);
 }
 
+/// 强制上限小于最小间隔时配置自相矛盾：c1a 永远达不到，必须构造期抛。
+TEST(KeyFrameDecision, RejectsMaxIntervalBelowMinInterval) {
+  KeyFrameDecisionConfig config;
+  config.minFramesBetweenKeyFrames = 20;
+  config.maxFramesBetweenKeyFrames = 19;
+  EXPECT_THROW(KeyFrameDecider{config}, std::invalid_argument);
+}
+
+/// 两者相等是允许的：最小间隔与强制间隔重合，等价于「一到最小间隔就插」。
+TEST(KeyFrameDecision, AllowsMaxIntervalEqualToMinInterval) {
+  KeyFrameDecisionConfig config;
+  config.minFramesBetweenKeyFrames = 20;
+  config.maxFramesBetweenKeyFrames = 20;
+  EXPECT_NO_THROW(KeyFrameDecider{config});
+}
+
+/// 跟踪点数下限为 0 等于取消兜底：参考帧只要剩 1 个点就能算出 1% 的比例，
+/// 于是每帧都判「变弱」。构造期必须拒绝。
+TEST(KeyFrameDecision, RejectsZeroTrackedPointFloor) {
+  KeyFrameDecisionConfig config;
+  config.minTrackedPoints = 0;
+  EXPECT_THROW(KeyFrameDecider{config}, std::invalid_argument);
+}
+
 /// 比例越界（含 NaN，用 `!(x >= 0)` 拦下）一律拒绝。
 TEST(KeyFrameDecision, RejectsOutOfRangeRatios) {
   KeyFrameDecisionConfig negative;
-  negative.minTrackedRatio = -0.1;
+  negative.maxTrackedRatio = -0.1;
   EXPECT_THROW(KeyFrameDecider{negative}, std::invalid_argument);
 
   KeyFrameDecisionConfig aboveOne;
@@ -240,7 +365,9 @@ TEST(KeyFrameDecision, RejectsOutOfRangeRatios) {
 TEST(KeyFrameDecision, DefaultConfigMatchesSettings) {
   const KeyFrameDecisionConfig config = KeyFrameDecider{}.config();
   EXPECT_EQ(config.minFramesBetweenKeyFrames, 20);
-  EXPECT_DOUBLE_EQ(config.minTrackedRatio, 0.9);
+  EXPECT_EQ(config.maxFramesBetweenKeyFrames, 30);
+  EXPECT_DOUBLE_EQ(config.maxTrackedRatio, 0.9);
+  EXPECT_EQ(config.minTrackedPoints, 15);
   EXPECT_DOUBLE_EQ(config.minInlierRatio, 0.25);
 }
 

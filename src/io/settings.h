@@ -93,8 +93,13 @@ struct TrackingSettings {
   int minInliers = 30;
   /// 插入关键帧的最小间隔帧数。
   int minFramesBetweenKeyFrames = 20;
+  /// 强制插入关键帧的最大间隔帧数：跟踪再健康，隔这么久也要插一个。
+  ///
+  /// 少了这一条，跟踪一直顺畅的序列（贴桌面慢移、匀速直线）会永远不插帧，
+  /// 参考帧恒为同一张、视差恒为零，一旦滑出它的视野就再也对不上。
+  int maxFramesBetweenKeyFrames = 30;
   /// 跟踪同一批地图点的比例低于该值时才插入关键帧。
-  double keyFrameMinTrackedRatio = 0.9;
+  double keyFrameMaxTrackedRatio = 0.9;
   /// 内点比例下限。
   double keyFrameMinInlierRatio = 0.25;
 };

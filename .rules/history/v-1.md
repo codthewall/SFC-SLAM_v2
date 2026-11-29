@@ -15,7 +15,7 @@ updated: 2026-11-29
 
 ## 2. 文件与目录
 
-- R-001 · MUST · 新的源码文件放在 src/ 下，按模块分目录（camera / features / map / tracking / optimization / io / system / utils），不要堆在仓库根。
+- R-001 · MUST · 新的源码文件放在 src/ 下，按模块分目录（camera / features / map / mapping / tracking / optimization / io / system / utils），不要堆在仓库根。
 - R-002 · MUST · 测试文件放在 test/ 下，命名 test_<module>.cpp，与源码模块一一对应。
 - R-003 · MUST · 每个模块一个目录，头文件与实现文件同目录；模块对外只暴露抽象接口头文件，实现细节用内部命名空间或 pimpl 隔离。
 - R-004 · MUST · 第三方依赖统一用 vcpkg manifest（vcpkg.json）声明，不向仓库提交 vendor 源码。
@@ -70,3 +70,4 @@ frozen: []
 ## 变更记录
 
 - 2026-11-29 v1 · 初始生成（探测到 cpp · 从零搭建 C++ VSLAM 项目骨架）
+- 2026-11-29 v2 · R-001 改文本｜P7.1 新增 src/mapping 模块（三角化与局部建图），此前清单里没有它，按 R-001 的模块白名单补齐，否则新目录会被判为违规。

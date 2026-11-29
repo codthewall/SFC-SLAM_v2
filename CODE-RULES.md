@@ -19,7 +19,7 @@ updated: 2026-11-29
 - R-002 · MUST · 测试文件放在 test/ 下，命名 test_<module>.cpp，与源码模块一一对应。
 - R-003 · MUST · 每个模块一个目录，头文件与实现文件同目录；模块对外只暴露抽象接口头文件，实现细节用内部命名空间或 pimpl 隔离。
 - R-004 · MUST · 第三方依赖统一用 vcpkg manifest（vcpkg.json）声明，不向仓库提交 vendor 源码。
-- R-005 · SHOULD · 顶层只保留 src / test / config / docs 几类目录，新增平行目录要说明理由。
+- R-005 · SHOULD · 顶层只保留 src / test / config / docs / tools 几类目录。`tools/` 放不进入任何库的独立可执行工具源码（如 `tools/evaluate_trajectory.cpp` → `sfc_evaluate`），它们不属于某个模块、也不该被模块反向依赖；新增其它平行目录要说明理由。
 
 ## 3. 命名
 
@@ -71,3 +71,4 @@ frozen: []
 
 - 2026-11-29 v1 · 初始生成（探测到 cpp · 从零搭建 C++ VSLAM 项目骨架）
 - 2026-11-29 v2 · R-001 改文本｜P7.1 新增 src/mapping 模块（三角化与局部建图），此前清单里没有它，按 R-001 的模块白名单补齐，否则新目录会被判为违规。
+- 2026-11-29 v3 · R-005 改文本｜P8.2 新增 tools/evaluate_trajectory.cpp（评测工具，不属任何模块），把 tools/ 纳入白名单并定义其职责

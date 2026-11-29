@@ -63,7 +63,8 @@ Tracking:
   pnpConfidence: 0.99
   minInliers: 30
   minFramesBetweenKeyFrames: 20
-  keyFrameMinTrackedRatio: 0.9
+  maxFramesBetweenKeyFrames: 30
+  keyFrameMaxTrackedRatio: 0.9
   keyFrameMinInlierRatio: 0.25
 LocalMapping:
   minParallaxDeg: 1.0

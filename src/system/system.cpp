@@ -196,6 +196,11 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   input.correspondenceCount = result.correspondenceCount;
 
   const tracking::KeyFrameDecision decision = decider.decide(input);
+  // 关键帧判定的每一项计数都打出来：只看到「一直不插」时，无法反推是被帧数、
+  // 跟踪比例还是内点比例拦下的，而这三者的修法完全不同。
+  spdlog::debug("System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，跟踪 {}/{}，内点 {}/{}）", frame.timestamp,
+                decision.describe(), framesSinceLastKeyFrame, result.inlierCount, input.referenceMapPoints,
+                result.inlierCount, result.correspondenceCount);
   if (!decision.insert) {
     ++framesSinceLastKeyFrame;
     report.status = FrameStatus::kTracked;
@@ -385,8 +390,10 @@ void System::shutdown() {
     return;
   }
   mShutdown = true;
-  const std::size_t written = writeTrajectoryFile(mImpl->settings.output.trajectoryPath,
-                                                  mImpl->trajectory);
+  // 显式加 io:: 前缀：轨迹写出已移到 io 层，`TrajectoryEntry` 是它的类型别名，
+  // 而 ADL 会把 io 里的同名函数也拉进候选集，裸名调用会变成重载歧义。
+  const std::size_t written = io::writeTrajectoryFile(mImpl->settings.output.trajectoryPath,
+                                                      mImpl->trajectory);
   if (written > 0) {
     spdlog::info("System: 轨迹已写出 {} 行到 {}", written, mImpl->settings.output.trajectoryPath);
   }

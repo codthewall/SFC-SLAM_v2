@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "io/settings.h"
+#include "io/trajectory_writer.h"
 #include "system/system.h"
 #include "system/trajectory_sink.h"
 #include "system_fixture.h"
@@ -282,7 +283,7 @@ TEST(SystemTrajectory, ShutdownIsIdempotentAndKeepsFileIntact) {
 
 TEST(SystemTrajectory, FormatMatchesTumConvention) {
   const system::TrajectoryEntry entry{1.5, utils::identityTransform()};
-  const std::string line = system::formatTrajectoryLine(entry);
+  const std::string line = io::formatTrajectoryLine(entry);
 
   std::istringstream stream(line);
   double timestamp = 0.0;

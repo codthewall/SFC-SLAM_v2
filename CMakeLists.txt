@@ -78,17 +78,24 @@ target_link_libraries(sfc_features PUBLIC
 # io：配置读取、数据源（P3.1 settings，P3.2 frame + frame_source）
 # 依赖 camera / features 是因为 Settings 直接持有它们的 Config 值对象——配置层
 # 必须认识下游模块的参数结构，否则调用方还得自己搬一遍字段。
+# P8.2 追加轨迹读写与评测：格式契约（TUM 八列）与 ATE/RPE 指标都在这一层，
+# 评测需要 utils 的 SE(3) 运算，故显式链 sfc_utils。
 add_library(sfc_io
   src/io/settings.cpp
   src/io/frame.cpp
   src/io/frame_source.cpp
+  src/io/trajectory_writer.cpp
+  src/io/trajectory_evaluation.cpp
 )
 target_link_libraries(sfc_io PUBLIC
   sfc_common
+  sfc_utils
   sfc_camera
   sfc_features
   yaml-cpp::yaml-cpp
   fmt::fmt
+  Eigen3::Eigen
+  spdlog::spdlog
   opencv_core
   opencv_imgproc
   opencv_imgcodecs
@@ -189,8 +196,9 @@ target_link_libraries(sfc_mapping PUBLIC
 add_library(sfc_system
   src/system/module_configs.cpp
   src/system/system.cpp
-  src/system/trajectory_sink.cpp
 )
+# 轨迹写出已在 P8.2 合到 sfc_io（trajectory_writer），这里只剩类型别名头
+# trajectory_sink.h，它不产生目标文件，所以源码列表里不再有 trajectory_sink.cpp。
 target_link_libraries(sfc_system PUBLIC
   sfc_common
   sfc_utils
@@ -211,6 +219,11 @@ target_link_libraries(sfc_system PUBLIC
 # ---------------------------------------------------------------------------
 add_executable(sfc_slam_run src/main.cpp)
 target_link_libraries(sfc_slam_run PRIVATE sfc_system)
+
+# 轨迹评测工具：不依赖 Python/evo，读同一份 TUM 八列文件、用同一份指标实现，
+# 所以它的数字与 tools/evaluate.py（走 evo）可以直接对照。
+add_executable(sfc_evaluate tools/evaluate_trajectory.cpp)
+target_link_libraries(sfc_evaluate PRIVATE sfc_io)
 
 # ---------------------------------------------------------------------------
 # 测试
@@ -234,11 +247,15 @@ endfunction()
 sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
 sfc_add_test(camera test/test_camera.cpp)
 sfc_add_test(features test/test_features.cpp test/test_feature_matcher.cpp)
+# io 的测试按「配置 / 数据源 / 轨迹」三块分文件。P8.2 追加轨迹读写与评测：
+# 轨迹写读要闭环（写出去能被读回来且含义不变），评测要数值对拍（ATE/RPE 已知真值）。
 sfc_add_test(io
   test/test_settings.cpp
   test/test_settings_validation.cpp
   test/test_frame_source.cpp
   test/test_tum_rgbd_source.cpp
+  test/test_trajectory_writer.cpp
+  test/test_trajectory_evaluation.cpp
 )
 sfc_add_test(map test/test_covisibility_graph.cpp test/test_map.cpp)
 # optimization 拆两个源文件：雅可比对拍（reprojection_edge）与求解器行为（optimizer）。

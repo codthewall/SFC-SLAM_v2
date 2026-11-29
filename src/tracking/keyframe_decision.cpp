@@ -28,6 +28,18 @@ void requireRatio(double value, const char* name) {
   }
 }
 
+/// c2：跟踪是否已经弱到需要一个新的参考帧。
+///
+/// 两个条件缺一不可：比例低于阈值**且**跟踪点数够多。只看比例时，参考帧可见点
+/// 只有 20 个、跟踪到 1 个也算「5%，变弱了」，可这种帧连位姿都定不下来，
+/// 插进地图只是垃圾。
+[[nodiscard]] bool trackingIsWeak(const KeyFrameDecisionInput& input, const KeyFrameDecisionConfig& config) {
+  if (input.referenceMapPoints == 0 || input.trackedMapPoints < config.minTrackedPoints) {
+    return false;
+  }
+  return ratioOf(input.trackedMapPoints, input.referenceMapPoints) < config.maxTrackedRatio;
+}
+
 }  // namespace
 
 std::string KeyFrameDecision::describe() const {
@@ -36,14 +48,17 @@ std::string KeyFrameDecision::describe() const {
     case KeyFrameDecisionReason::kAccepted:
       text = "插入关键帧";
       break;
+    case KeyFrameDecisionReason::kForcedByMaxInterval:
+      text = "插入关键帧：距上一关键帧已达强制上限";
+      break;
+    case KeyFrameDecisionReason::kTrackingStillStrong:
+      text = "不插入：跟踪仍然充分，暂不需要新参考帧";
+      break;
     case KeyFrameDecisionReason::kTooSoon:
-      text = "不插入：距上一关键帧的帧数不足";
+      text = "不插入：跟踪已变弱，但距上一关键帧的帧数不足";
       break;
     case KeyFrameDecisionReason::kMappingBusy:
       text = "不插入：局部建图正忙";
-      break;
-    case KeyFrameDecisionReason::kTooFewTracked:
-      text = "不插入：跟踪到的地图点比例过低";
       break;
     case KeyFrameDecisionReason::kTooFewInliers:
       text = "不插入：内点比例过低";
@@ -58,7 +73,16 @@ KeyFrameDecider::KeyFrameDecider(KeyFrameDecisionConfig config) : mConfig(config
   if (mConfig.minFramesBetweenKeyFrames < 1) {
     throw std::invalid_argument("KeyFrameDecider: minFramesBetweenKeyFrames 必须大于等于 1");
   }
-  requireRatio(mConfig.minTrackedRatio, "minTrackedRatio");
+  if (mConfig.maxFramesBetweenKeyFrames < mConfig.minFramesBetweenKeyFrames) {
+    throw std::invalid_argument(
+        "KeyFrameDecider: maxFramesBetweenKeyFrames 必须大于等于 minFramesBetweenKeyFrames，当前 " +
+        std::to_string(mConfig.maxFramesBetweenKeyFrames) + " < " +
+        std::to_string(mConfig.minFramesBetweenKeyFrames));
+  }
+  if (mConfig.minTrackedPoints < 1) {
+    throw std::invalid_argument("KeyFrameDecider: minTrackedPoints 必须大于等于 1");
+  }
+  requireRatio(mConfig.maxTrackedRatio, "maxTrackedRatio");
   requireRatio(mConfig.minInlierRatio, "minInlierRatio");
 }
 
@@ -67,8 +91,19 @@ KeyFrameDecision KeyFrameDecider::decide(const KeyFrameDecisionInput& input) con
   decision.trackedRatio = ratioOf(input.trackedMapPoints, input.referenceMapPoints);
   decision.inlierRatio = ratioOf(input.inlierCount, input.correspondenceCount);
 
-  // 顺序即优先级：先排除「太近」和「建图忙」这两类与场景无关的拦截，
-  // 这样日志里出现质量类原因时，一定不是因为调用节奏问题。
+  // 两个插入理由：c2「跟踪变弱，需要新参考帧」与 c1b「太久没插了，给个保底」。
+  const bool trackingWeak = trackingIsWeak(input, mConfig);
+  const bool forcedByInterval = input.framesSinceLastKeyFrame >= mConfig.maxFramesBetweenKeyFrames;
+
+  // 顺序即优先级：先判「该不该插」，再判「现在能不能插」。
+  // 这样日志里出现 kTooSoon 时，读的人立刻知道「跟踪确实弱了，只是还没到点」，
+  // 而不是误以为质量有问题。
+  if (!trackingWeak && !forcedByInterval) {
+    decision.reason = KeyFrameDecisionReason::kTrackingStillStrong;
+    return decision;
+  }
+  // c1a 只约束「因为变弱而插」；c1b 强制路径上 framesSinceLastKeyFrame 已经
+  // 不小于 maxFramesBetweenKeyFrames >= minFramesBetweenKeyFrames，这个闸门天然通过。
   if (input.framesSinceLastKeyFrame < mConfig.minFramesBetweenKeyFrames) {
     decision.reason = KeyFrameDecisionReason::kTooSoon;
     return decision;
@@ -77,19 +112,16 @@ KeyFrameDecision KeyFrameDecider::decide(const KeyFrameDecisionInput& input) con
     decision.reason = KeyFrameDecisionReason::kMappingBusy;
     return decision;
   }
-  // 参考帧没有任何可见地图点时不插：这不是「质量刚好达标」而是「无从判断」，
-  // 此时插进去的关键帧观测不到东西，只会拖累后续三角化。
-  if (input.referenceMapPoints == 0 || decision.trackedRatio < mConfig.minTrackedRatio) {
-    decision.reason = KeyFrameDecisionReason::kTooFewTracked;
-    return decision;
-  }
+  // c3 排在最后：它是唯一「就算前面都成立也不该插」的否决项。位姿不可靠时
+  // 插进去的关键帧会把误差写进地图，比不插更糟——强制插帧也不例外。
   if (input.correspondenceCount == 0 || decision.inlierRatio < mConfig.minInlierRatio) {
     decision.reason = KeyFrameDecisionReason::kTooFewInliers;
     return decision;
   }
 
   decision.insert = true;
-  decision.reason = KeyFrameDecisionReason::kAccepted;
+  decision.reason =
+      forcedByInterval ? KeyFrameDecisionReason::kForcedByMaxInterval : KeyFrameDecisionReason::kAccepted;
   return decision;
 }
 

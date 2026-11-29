@@ -57,7 +57,9 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
 
   configs.keyFrameDecision.minFramesBetweenKeyFrames =
       settings.tracking.minFramesBetweenKeyFrames;
-  configs.keyFrameDecision.minTrackedRatio = settings.tracking.keyFrameMinTrackedRatio;
+  configs.keyFrameDecision.maxFramesBetweenKeyFrames =
+      settings.tracking.maxFramesBetweenKeyFrames;
+  configs.keyFrameDecision.maxTrackedRatio = settings.tracking.keyFrameMaxTrackedRatio;
   configs.keyFrameDecision.minInlierRatio = settings.tracking.keyFrameMinInlierRatio;
 }
 

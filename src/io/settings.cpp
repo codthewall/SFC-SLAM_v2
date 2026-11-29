@@ -219,8 +219,10 @@ TrackingSettings readTracking(Reader& reader) {
   tracking.minInliers = reader.require<int>(section, prefix, "minInliers", tracking.minInliers);
   tracking.minFramesBetweenKeyFrames = reader.require<int>(
       section, prefix, "minFramesBetweenKeyFrames", tracking.minFramesBetweenKeyFrames);
-  tracking.keyFrameMinTrackedRatio = reader.require<double>(section, prefix, "keyFrameMinTrackedRatio",
-                                                           tracking.keyFrameMinTrackedRatio);
+  tracking.maxFramesBetweenKeyFrames = reader.require<int>(
+      section, prefix, "maxFramesBetweenKeyFrames", tracking.maxFramesBetweenKeyFrames);
+  tracking.keyFrameMaxTrackedRatio = reader.require<double>(section, prefix, "keyFrameMaxTrackedRatio",
+                                                           tracking.keyFrameMaxTrackedRatio);
   tracking.keyFrameMinInlierRatio = reader.require<double>(section, prefix, "keyFrameMinInlierRatio",
                                                           tracking.keyFrameMinInlierRatio);
 
@@ -230,7 +232,13 @@ TrackingSettings readTracking(Reader& reader) {
   checkRange(reader, prefix + ".pnpConfidence", tracking.pnpConfidence, 0.0, 1.0, "，应在 (0, 1)");
   checkIntAtLeast(reader, prefix + ".minInliers", tracking.minInliers, 4);
   checkIntAtLeast(reader, prefix + ".minFramesBetweenKeyFrames", tracking.minFramesBetweenKeyFrames, 0);
-  checkRange(reader, prefix + ".keyFrameMinTrackedRatio", tracking.keyFrameMinTrackedRatio, 0.0,
+  // 强制上限必须不小于最小间隔：小于时 c1a 永远达不到，配置自相矛盾。
+  if (tracking.maxFramesBetweenKeyFrames < tracking.minFramesBetweenKeyFrames) {
+    reader.invalid(prefix + ".maxFramesBetweenKeyFrames",
+                   fmt::format("强制插帧间隔 {} 小于最小间隔 {}", tracking.maxFramesBetweenKeyFrames,
+                               tracking.minFramesBetweenKeyFrames));
+  }
+  checkRange(reader, prefix + ".keyFrameMaxTrackedRatio", tracking.keyFrameMaxTrackedRatio, 0.0,
              1.0 + 1e-12, "");
   checkRange(reader, prefix + ".keyFrameMinInlierRatio", tracking.keyFrameMinInlierRatio, 0.0,
              1.0 + 1e-12, "");

@@ -91,8 +91,13 @@ Tracking:
   # 关键帧判定：距上一个关键帧的最小帧数
   minFramesBetweenKeyFrames: 20
 
-  # 关键帧判定：当前帧与上一关键帧跟踪的同一批地图点比例低于该值时才插入关键帧
-  keyFrameMinTrackedRatio: 0.9
+  # 关键帧判定（c1b）：强制插入间隔。跟踪再健康，隔这么多帧也要插一个。
+  # 没有这条兜底，跟踪一直顺畅时永远不插帧，参考帧恒为同一张、视差恒为零。
+  maxFramesBetweenKeyFrames: 30
+
+  # 关键帧判定（c2）：当前帧跟踪到的地图点占参考帧可见点的比例低于该值，
+  # 说明跟踪变弱、需要新的参考帧。方向是「变弱才插」，不是「健康才插」。
+  keyFrameMaxTrackedRatio: 0.9
 
   # 关键帧判定：内点比例下限
   keyFrameMinInlierRatio: 0.25

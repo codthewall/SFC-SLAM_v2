@@ -394,7 +394,7 @@ FrameSource ──► Frame(RGB + Depth)
   - **输入全用「计数」，比例在判定器内部算**。调用方各自算比例时，分母取谁也不统一（参考帧可见点数？上一帧跟踪成功数？），而比例算错只会表现为「插入节奏不对」，极难定位。
   - **分母为 0 一律判不插入，不是「0/0 算达标」**。参考帧没有可见地图点时，跟踪比例不存在；此时插进去的关键帧观测不到东西，只会给 P7 的三角化制造垃圾。`RejectsWhenReferenceHasNoMapPoints` 与 `RejectsWhenNoCorrespondences` 分别钉住两个分母。
   - **闸门顺序即日志优先级**：帧数 → 建图忙 → 跟踪比例 → 内点比例。前两条与场景质量无关，把这两类拦截排前面，日志里出现质量类原因时就不必怀疑是不是调用节奏问题。
-  - **与 ORB-SLAM3 的差别，写在这里而不是藏着**。原版是 `(c1 || c2) && c3` 的析取形式，其中 c2 允许「跟踪变弱」时无视帧数间隔强行插帧。首版还没有那一路信号（跟踪强弱要到 P6.4 的 LOST 状态才成型），按 PLAN 的显式描述取合取。代价是快速运动时可能插得偏晚，这条留到 P8 评测时再看是否需要补。
+  - **与 ORB-SLAM3 的差别，写在这里而不是藏着**。原版是 `(c1 || c2) && c3` 的析取形式，其中 c2 允许「跟踪变弱」时无视帧数间隔强行插帧。首版还没有那一路信号（跟踪强弱要到 P6.4 的 LOST 状态才成型），按 PLAN 的显式描述取合取。代价是快速运动时可能插得偏晚。**已在 P8.2 补齐 c1b（强制插帧）并修正 c2 的判据方向**，详见步骤 8.2 实施记录；现行实现与 ORB-SLAM3 同为析取形式。
   - **状态机留在调用方**。「距上一关键帧多少帧」由上层持有，判定器是纯函数——这样单测不需要构造时间序列，也避免了「判定器自己维护计数器、外部又改一次」的双重真相。
   - **阈值与 `config/tum_rgbd.yaml` 的 Tracking 段一一对应**（20 / 0.9 / 0.25），`DefaultConfigMatchesSettings` 用字面量固定这层对应关系，避免以后改默认值时两边漂移。
 - **回退点**：`tag p6.3-keyframe`。
@@ -513,9 +513,35 @@ FrameSource ──► Frame(RGB + Depth)
 #### 步骤 8.2：轨迹输出 + TUM 评测
 - **目标**：写 `trajectory.txt`（时间戳 + SE3），用官方 TUM 评测工具 / `evo` 算 ATE 与 RPE，写进结果文件。
 - **产出**：`src/io/trajectory_writer.h/.cpp`、`tools/evaluate.py`（封装 evo 或 tum 工具）+ 结果样例。
+  - **实际产出**（按 P8.2 实施记录第 1、2、5 条改写）：`src/io/trajectory_writer.h/.cpp`（读写同一份格式）、`src/io/trajectory_evaluation.h/.cpp`（关联 + 对齐 + ATE/RPE）、`tools/evaluate_trajectory.cpp`（→ `sfc_evaluate.exe`，不依赖 Python）、`tools/evaluate.py`（走 evo 的可选路径）、`config/tum_freiburg1_desk2.yaml`（本机唯一可用序列的专用配置）+ 结果样例。
+  - 计划原文写的 `src/system/trajectory_sink.h/.cpp` 被收缩：`.cpp` 删除，`.h` 退化为纯类型别名（见第 6 条）。
 - **验收标准**：
   - 在 `freiburg1_xyz` 跑出 ATE，数值合理（记录并对照 ORB-SLAM 报告）。
+    - **实际执行**：本机不存在 `freiburg1_xyz` 序列（`data/` 目录也没有），改用本机唯一的 `freiburg1_desk2`，其自带内参 fx=fy=525.0、cx=319.5、cy=239.5、畸变全 0，与 `config/tum_rgbd.yaml` 的 xyz 那套不能混用，故新增 `config/tum_freiburg1_desk2.yaml`。
   - RPE 平移/旋转分量均能输出。
+
+- **实施记录**（完成于 2026-11-29）：
+
+  - **轨迹读写放进同一个模块同一个文件（`io/trajectory_writer`），不再让 system 自己实现一遍**。P8.1 时格式化与落盘在 `system/trajectory_sink.cpp` 里，而 P8.2 的评测必须把系统写出的东西读回来。写和读分处两个模块、各写一次，迟早会在四元数顺序或小数位数这种细节上分叉——而那种分叉在数字上完全看不出来（四元数模仍接近 1，位姿也「像那么回事」）。读写同源，`FormatMatchesTumConvention` 与 `RoundTripsThroughFile` 两条断言才真正有意义。
+
+  - **评测另开 `io/trajectory_evaluation`，没塞进 writer**。两者关心的问题不同：writer 只回答「位姿 ↔ 文本」，evaluation 回答「两条轨迹怎么比」。塞在一起会让 writer 拖上 Umeyama 与统计量，也让「只想写一条轨迹」的调用方链上整套评测代码。分开后 `sfc_evaluate` 只需链 `sfc_io` 一个目标。
+
+  - **ATE 用 SE(3) 对齐，不用 Sim(3)**。RGB-D 有度量深度，尺度本来就知道。放开尺度会把估计轨迹缩到真值大小、让 ATE 凭空变小，恰好掩盖真实存在的尺度漂移——而首版最该看见的就是这类问题。
+
+  - **RPE 用相邻关联对的相对位姿差，不做全局对齐**。ATE 是「整条轨迹的一致性」，RPE 是「局部漂移」，后者必须不受对齐影响才有独立信息量；两者都对齐等于同一个指标算两遍。
+
+  - **按时间戳关联，不能按序号配对**。真值 30 Hz、估计只在处理过的帧上有一条，两边长度几乎从不相等。同序号配对等于把第 100 条估计对到第 100 条真值，而它们可能差好几秒——算出来的误差与精度无关。实现用双指针 + `maxTimeDifference`（默认 0.02 s）上限，关联不上就丢弃。
+
+  - **`tools/evaluate_trajectory.cpp` → `sfc_evaluate.exe` 的存在理由：本机没有 Python**。`python`/`python3` 只有 WindowsApps 占位符（执行返回 9009），`py` 不存在，所以 `tools/evaluate.py`（evo 封装）在本机跑不了。C++ 版与 Python 版读同一份 TUM 八列、用同一套指标定义（ATE 对齐后平移 RMSE、RPE 相邻对相对位姿的平移/旋转分量），数字可直接对照。Python 版保留给有 evo 的环境做交叉验证。
+
+  - **`system/trajectory_sink.h` 退化为纯类型别名 `using TrajectoryEntry = io::TrajectorySample;`**，`.cpp` 删除。**为什么不能在 system 命名空间里转发同名函数**：试过 `using io::writeTrajectoryFile;` 与 inline 包装两种写法，`System::shutdown()` 那行调用都会报 C2668「对重载函数的调用不明确」——实参里的 `std::vector<io::TrajectorySample>` 把 `io` 拉进 ADL 候选集，「system 里的同名符号」与「io 的原函数」签名完全相同、无法择一。结论是调用点直接写 `io::writeTrajectoryFile` 前缀，不要再「优化」回去。保留该头而不是让调用方直接 include io，是为了不让 `system` 公开接口的类型名因为「格式定义搬了家」而改变。
+
+  - **c2 方向修正 + c1b 补齐，是 P8.2 评测暴露的真实功能缺陷，不是测试问题**。原实现把 ORB-SLAM3 的 `thRefRatio = 0.9`（相对参考帧**丢了多少点**的变弱判据）读成「跟踪保持 90% 以上才配插帧」，方向反了：跟踪越顺利越不插帧 → 参考帧永远是首帧、视差恒为零 → 一滑出首帧视野就永久丢失。同时 c1b（`mMaxFrames` 兜底强制插帧）完全缺失，遇到一直健康的序列就永远不插。现行闸门顺序（`src/tracking/keyframe_decision.cpp:96` 起）：跟踪变弱或超间隔 → 帧数间隔 → 建图空闲 → 内点比例（**强制插帧也不例外**，位姿不可靠时插进去会把错位观测写进地图）→ 插入，reason 区分 `kForcedByMaxInterval` 与 `kAccepted`。修完 desk2 上关键帧 1 → 3，ATE 0.1055 → 0.0778 m。
+
+  - **端到端实测（desk2，2026-11-29）**：620 帧数据源，首帧初始化 946 点，跟踪成功 40 帧后连续 3 帧失败转 LOST（时间戳 1305031528.208 起，PnP 内点 19 / 16，低于下限 20），轨迹写出 40 行，地图 3 关键帧 264 点；评测关联 33 对，ATE RMSE 0.077752 m、中位数 0.061086 m、最大 0.167756 m、离群 0；RPE 32 步，平移 RMSE 0.015623 m、旋转 RMSE 1.121388 deg。**验收 1 是「通过但受限」**：ATE/RPE 均能输出且数值量级合理（存活段内真值净位移约 0.65 m，即「走 0.65 m 偏 7.8 cm」），但跟踪只覆盖前 40 帧（约 1.4 s），远未覆盖 24.86 s 全序列。失败点明确是内点数差一点，不是匹配崩掉，故不改阈值来「通过」，留给 v0.1.0 之后处理。
+
+  - **刻意保留的一条 debug 日志**：`src/system/system.cpp:201` 附近的 `spdlog::debug("System: 时间戳 ... 关键帧判定 ...")` 把帧数、跟踪比例、内点比例一次打全。只看到「一直不插」时无法反推是被哪条闸门拦下的，而这三者的修法完全不同——本轮 c2 方向缺陷正是靠它定位的。debug 级别不影响默认 info 输出。
+
 - **回退点**：`tag p8.2-eval` = 首版里程碑 `v0.1.0`。
 
 ---

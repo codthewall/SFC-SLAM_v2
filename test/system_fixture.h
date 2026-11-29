@@ -160,7 +160,10 @@ inline io::Settings syntheticSettings() {
   // 测的就不是编排而是阈值。
   settings.tracking.minInliers = 8;
   settings.tracking.minFramesBetweenKeyFrames = 1;
-  settings.tracking.keyFrameMinTrackedRatio = 0.5;
+  // 强制插帧间隔压到 2：序列只有 6 帧，用默认 30 永远触发不了 c1b，
+  // 而「跟踪健康时靠强制上限插帧」正是这条 fixture 要验证的路径之一。
+  settings.tracking.maxFramesBetweenKeyFrames = 2;
+  settings.tracking.keyFrameMaxTrackedRatio = 0.5;
   settings.tracking.keyFrameMinInlierRatio = 0.2;
 
   settings.localMapping.minObservations = 2;

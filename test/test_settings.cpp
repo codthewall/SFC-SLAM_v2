@@ -53,7 +53,8 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_EQ(settings.tracking.pnpIterations, 200);
   EXPECT_EQ(settings.tracking.minInliers, 30);
   EXPECT_EQ(settings.tracking.minFramesBetweenKeyFrames, 20);
-  EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMinTrackedRatio, 0.9);
+  EXPECT_EQ(settings.tracking.maxFramesBetweenKeyFrames, 30);
+  EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMaxTrackedRatio, 0.9);
   EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMinInlierRatio, 0.25);
 
   EXPECT_DOUBLE_EQ(settings.localMapping.minParallaxDeg, 1.0);

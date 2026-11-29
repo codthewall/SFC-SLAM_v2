@@ -41,6 +41,9 @@ results/
 # 日志
 *.log
 
+# 会话交接文档（每轮上下文交接的临时产物，写完即过期，不入库）
+docs/HANDOFF.md
+
 # 系统文件
 Thumbs.db
 Desktop.ini
