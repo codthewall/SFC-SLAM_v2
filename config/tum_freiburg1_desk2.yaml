@@ -80,6 +80,11 @@ Tracking:
   # 方向是「变弱才插」，不是「健康才插」。
   keyFrameMaxTrackedRatio: 0.9
   keyFrameMinInlierRatio: 0.25
+  # 紧急插帧：跟踪点掉到参考帧的 25% 以下就不再等最小间隔，也不看内点比例
+  # （崩塌时比例天然很低，拿比例当闸门等于在最需要插帧时否决插帧）。
+  keyFrameEmergencyTrackedRatio: 0.25
+  # 内点绝对数量下限，位姿可信与否看个数而不是比例。
+  keyFrameMinInlierCount: 20
 
 # ---------------------------------------------------------------------------
 # 局部建图
@@ -87,8 +92,12 @@ Tracking:
 LocalMapping:
   minParallaxDeg: 1.0
   maxReprojectionError: 4.0
-  minObservations: 2
+  # RGB-D：地图点的位置由实测深度钉住，只被一个关键帧观测也是合法的。
+  # 只有观测数归零（唯一观测它的关键帧被剔除）才算劣质点。
+  minObservations: 1
   redundantKeyFrameRatio: 0.9
+  # 新关键帧的未建点特征若有实测深度，直接用深度反投影建点（见 LocalMapperConfig::useMeasuredDepth）。
+  useMeasuredDepth: true
 
 # ---------------------------------------------------------------------------
 # 优化后端

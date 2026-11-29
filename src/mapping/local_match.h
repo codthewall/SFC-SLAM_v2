@@ -65,6 +65,20 @@ struct MatchResult {
                                                        const MatchSearch& search);
 
 /**
+ * @brief 米制深度图在某像素上的取值。
+ *
+ * 像素四舍五入到最近整数格（与特征提取时的整数像素一致），不做插值：
+ * 深度图在物体边缘是跳变的，插值出来的中间值既不属于前景也不属于背景，
+ * 用它建点比直接取最近格更糟。
+ *
+ * @param depth CV_32FC1 的米制深度图。
+ * @param pixel 像素坐标。
+ * @return 深度值（米）；图无效、越界、或该处是深度洞时返回 nullopt。
+ */
+[[nodiscard]] std::optional<double> depthAtPixel(const cv::Mat& depth,
+                                                 const Eigen::Vector2d& pixel);
+
+/**
  * @brief 该帧中已经关联了地图点的特征掩码。
  *
  * @param keyFrame 目标关键帧。

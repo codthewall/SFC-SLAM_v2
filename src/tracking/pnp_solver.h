@@ -30,8 +30,8 @@ struct PnpRequest {
   const std::vector<TrackedCorrespondence>* correspondences = nullptr;
   /// 成像相机模型，提供内参与畸变系数。
   const camera::Camera* camera = nullptr;
-  /// 外参初值 `T_world_camera`；作为 RANSAC 的起始猜测。
-  utils::Mat4 initialPose = utils::identityTransform();
+  // 这里刻意没有一个「位姿初值」字段：RANSAC 必须自己解（见 pnp_solver.cpp 里
+  // 关于 useExtrinsicGuess 的注释）。初值只属于跟踪器，用来把地图点投影到图上。
   /// RANSAC 重投影误差上限（像素）。
   double reprojectionError = 4.0;
   /// RANSAC 最大迭代次数。

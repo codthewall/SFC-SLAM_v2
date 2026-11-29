@@ -48,6 +48,17 @@ namespace sfc_slam::mapping {
 struct LocalMapperConfig {
   /// 参与三角化的共视关键帧上限，按共视强度降序取。
   std::size_t maxCovisibleKeyFrames = 10;
+  /**
+   * RGB-D：新关键帧的未建点特征若有实测深度，直接用深度反投影建点，不再走两视角三角化。
+   *
+   * 三角化的前提是两帧射线能交会出稳定解；近距或小基线时视差不足，整片候选会
+   * 死在几何门槛上（实测 desk2 的 946 个候选里有 674~727 个卡在「无匹配」），
+   * 而深度已经把位置钉死，没有理由再要一次求交。
+   *
+   * 注意：三角化路径的种子也取自实测深度，所以打开本开关后，深度图上的洞
+   * （该像素没有深度）不会被回落到三角化，而是记进 `skippedWithoutDepth`。
+   */
+  bool useMeasuredDepth = true;
   /// 在共视帧上搜索匹配的像素半径。
   ///
   /// 预测位置来自「新关键帧的实测深度」，误差主要来自深度噪声，
@@ -67,7 +78,7 @@ struct TriangulatedPoint {
   map::MapPoint* mapPoint = nullptr;
   /// 该点在新关键帧里的特征索引。
   std::size_t featureIndex = 0;
-  /// 与哪个共视关键帧配对三角化出来的（便于回溯）。
+  /// 与哪个共视关键帧配对三角化出来的（便于回溯）。0 表示「深度直建、没有配对帧」。
   std::uint64_t partnerKeyFrameId = 0;
   /// 配对关键帧里的特征索引。
   std::size_t partnerFeatureIndex = 0;
@@ -96,6 +107,8 @@ struct TriangulationSummary {
   std::size_t rejectedByUnprojection = 0;
   /// 新关键帧里已经关联了地图点、因而无需再三角化的特征数。
   std::size_t skippedAlreadyMapped = 0;
+  /// 其中有多少个是「实测深度直建」的（其余靠三角化）。
+  std::size_t createdFromDepth = 0;
 };
 
 /**

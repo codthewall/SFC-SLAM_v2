@@ -34,6 +34,7 @@
 #include "map/map.h"
 #include "optimization/optimizer.h"
 #include "system/module_configs.h"
+#include "system/stage_timings.h"
 #include "system/system_impl.h"
 #include "system/trajectory_sink.h"
 #include "tracking/tracker.h"
@@ -105,7 +106,12 @@ FrameReport System::trackRgbd(const io::Frame& frame) {
   }
 
   ++mImpl->framesProcessed;
-  const features::Features extracted = mImpl->extractor->extract(frame.color, cv::Mat());
+  ++mImpl->timings.frames;
+  // 立即调用 lambda 让计时对象的作用域精确等于这一次提取，同时保住 const。
+  const features::Features extracted = [&] {
+    const ScopedStageTimer stage(mImpl->timings.extractMillis);
+    return mImpl->extractor->extract(frame.color, cv::Mat());
+  }();
   if (extracted.empty()) {
     ++mImpl->framesFailed;
     report.status = FrameStatus::kTrackFailed;
@@ -124,7 +130,10 @@ bool System::trackNext() {
   if (mShutdown || !mImpl->ensureFrameSource()) {
     return false;
   }
-  std::optional<io::Frame> frame = mImpl->frameSource->next();
+  const std::optional<io::Frame> frame = [&] {
+    const ScopedStageTimer stage(mImpl->timings.ioMillis);
+    return mImpl->frameSource->next();
+  }();
   if (!frame.has_value()) {
     return false;
   }
@@ -147,6 +156,7 @@ void System::shutdown() {
   if (written > 0) {
     spdlog::info("System: 轨迹已写出 {} 行到 {}", written, mImpl->settings.output.trajectoryPath);
   }
+  mImpl->timings.logSummary();
   spdlog::info("SFC-SLAM_v2 已关闭：处理 {} 帧，跟踪成功 {} 帧，失败 {} 帧，地图 {} 关键帧 {} 点",
                mImpl->framesProcessed, mImpl->framesTracked, mImpl->framesFailed,
                mImpl->map.keyFrameCount(), mImpl->map.mapPointCount());

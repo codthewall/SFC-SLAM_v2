@@ -56,6 +56,18 @@ struct LocalMappingRig {
 };
 
 /**
+ * @brief 只走「两视角三角化」路径的配置。
+ *
+ * 局部建图的用例大多在验三角化这条路径的阈值与失败计数；合成场景自带精确深度，
+ * 不关掉深度直建的话，候选在进三角化之前就被建成点了，这些断言就测不到东西。
+ */
+inline mapping::LocalMapperConfig triangulationOnlyConfig() {
+  mapping::LocalMapperConfig config;
+  config.useMeasuredDepth = false;
+  return config;
+}
+
+/**
  * @brief 场景 + 地图 + 两个关键帧句柄。
  *
  * `map::Map` 禁止复制与移动，所以地图必须由这个宿主原地持有；

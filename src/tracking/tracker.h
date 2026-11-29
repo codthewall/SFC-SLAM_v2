@@ -39,6 +39,10 @@ namespace sfc_slam::camera {
 class Camera;
 }
 
+namespace sfc_slam::map {
+class Map;
+}
+
 namespace sfc_slam::tracking {
 
 /**
@@ -117,6 +121,16 @@ struct TrackInput {
   const map::KeyFrame* reference = nullptr;
   /// 成像相机模型。
   const camera::Camera* camera = nullptr;
+  /**
+   * 局部地图来源。为空时只投影参考关键帧自己观测的点（单帧参考跟踪）。
+   *
+   * 必须给：单帧参考跟踪会让可用地图点随关键帧切换断崖式缩水——参考帧换成新
+   * 关键帧后，只有它自己匹配成功的点还能用（实测 946 → 253 → 174 → 73），
+   * 内点数随之单调下跌直到 LOST。接上局部地图后，参考帧的共视邻居仍在投影。
+   */
+  const map::Map* map = nullptr;
+  /// 局部地图最多纳入多少个共视关键帧（含参考帧）；0 表示不扩到邻居。
+  std::size_t localMapKeyFrames = 10;
 };
 
 /// 跟踪成功后的产物。
@@ -173,10 +187,10 @@ class Tracker {
     std::size_t skippedProjection = 0;
     std::size_t skippedMatch = 0;
   };
-
   /**
-   * @brief 把参考帧的地图点投影到当前帧，并在投影邻域内做描述子匹配。
+   * @brief 把候选地图点投影到当前帧，并在投影邻域内做描述子匹配。
    *
+   * 候选点由 `tracking/local_map.h` 给出（参考帧 + 共视邻居，去重）。
    * PnP 求解本身在 `tracking/pnp_solver.h` 里，与这里分开：一个是「谁和谁配对」，
    * 一个是「给定配对解位姿」，分开后两边的失败原因不会互相掩盖。
    *

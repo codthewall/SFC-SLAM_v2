@@ -5,8 +5,10 @@
 
 #include "tracking/projection_match.h"
 
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 
@@ -49,11 +51,12 @@ std::optional<std::size_t> matchWithinRadius(const MatchContext& context,
   int bestDistance = std::numeric_limits<int>::max();
   std::size_t bestIndex = 0;
   for (std::size_t index = 0; index < context.features->keyPoints.size(); ++index) {
-    if ((*context.used)[index] != 0) {
+    const Eigen::Vector2d delta = context.features->keyPoints[index].pixel - projected;
+    const double squared = delta.squaredNorm();
+    if (!(squared <= context.radiusSquared)) {
       continue;
     }
-    const Eigen::Vector2d delta = context.features->keyPoints[index].pixel - projected;
-    if (!(delta.squaredNorm() <= context.radiusSquared)) {
+    if ((*context.used)[index] != 0) {
       continue;
     }
     const int distance = descriptorDistance(

@@ -250,8 +250,22 @@ TEST(AssociateByTimestamp, PicksMinimumDifferenceWhenCompeting) {
   EXPECT_DOUBLE_EQ(pairs[0].second.timestamp, 2.004) << "应选时间差更小的 2.004（差 0.004）";
 }
 
-TEST(AssociateByTimestamp, UsesEachEntryAtMostOnce) {
-  // 两个 RGB 抢同一个深度帧：只能成一个，另一个退出。
+TEST(AssociateByTimestamp, NeverStealsDepthFromEarlierRgbFrame) {
+  // TUM desk2 实测形态：深度流整体滞后约 10 ms，两路都以 30 Hz 采样。
+  // 若把所有候选按 |Δt| 全局排序再认领，后一帧 rgb 会抢走前一帧的深度帧，
+  // 结果是把靠前的 rgb 帧丢掉、配对在时间上不单调（实测丢了 1305031526.739）。
+  const auto rgb = entriesAt({1.000, 1.017, 1.034}, "rgb");
+  const auto depth = entriesAt({1.010, 1.027}, "depth");
+
+  const auto pairs = associateByTimestamp(rgb, depth, 0.02);
+  ASSERT_EQ(pairs.size(), std::size_t{2});
+  EXPECT_DOUBLE_EQ(pairs[0].first.timestamp, 1.000) << "首帧不应被后面的 rgb 抢走深度";
+  EXPECT_DOUBLE_EQ(pairs[0].second.timestamp, 1.010);
+  EXPECT_DOUBLE_EQ(pairs[1].first.timestamp, 1.017);
+  EXPECT_DOUBLE_EQ(pairs[1].second.timestamp, 1.027);
+}
+
+TEST(AssociateByTimestamp, UsesEachEntryAtMostOnce) {  // 两个 RGB 抢同一个深度帧：只能成一个，另一个退出。
   const auto rgb = entriesAt({1.000, 1.001}, "rgb");
   const auto depth = entriesAt({1.0005}, "depth");
 

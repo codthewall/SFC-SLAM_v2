@@ -42,7 +42,7 @@ TEST(LocalMapper, TriangulatesEveryCandidateOfTheNewKeyFrame) {
   LocalMappingHarness harness;
   harness.requireUsableScene();
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = harness.triangulate(mapper);
 
   EXPECT_EQ(summary.skippedAlreadyMapped, kMappedPointCount);
@@ -65,7 +65,7 @@ TEST(LocalMapper, FailureCountsAccountForEveryCandidate) {
   LocalMappingHarness harness;
   harness.requireUsableScene();
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = harness.triangulate(mapper);
 
   // 每个候选恰好落进「建成」或四种失败之一，多算漏算都会让统计失去诊断价值。
@@ -79,7 +79,7 @@ TEST(LocalMapper, WritesObservationsIntoBothKeyFrames) {
   LocalMappingHarness harness;
   harness.requireUsableScene();
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = harness.triangulate(mapper);
   ASSERT_FALSE(summary.created.empty());
 
@@ -114,7 +114,7 @@ TEST(LocalMapper, ReTriangulatesMapPointsMarkedBad) {
   // 否则地图里会永远留着一个错点、而对应的观测再也不更新。
   harness.handle.sharedPoints.front()->setBad();
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = harness.triangulate(mapper);
 
   EXPECT_EQ(summary.skippedAlreadyMapped, kMappedPointCount - 1);
@@ -140,7 +140,7 @@ TEST(LocalMapper, ReturnsEmptySummaryWithoutCovisibleNeighbours) {
   ASSERT_NE(lonely, nullptr);
   const std::uint64_t revisionBefore = map.revision();
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = mapper.triangulateNewPoints(map, *lonely);
 
   EXPECT_TRUE(summary.created.empty());
@@ -153,7 +153,7 @@ TEST(LocalMapper, RepeatedCallsDoNotDuplicatePoints) {
   LocalMappingHarness harness;
   harness.requireUsableScene();
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary first = harness.triangulate(mapper);
   ASSERT_FALSE(first.created.empty());
   const std::uint64_t pointsAfterFirst = harness.map.mapPointCount();
@@ -178,7 +178,7 @@ TEST(LocalMapper, LeavesMapUntouchedWhenKeyFrameHasNoFeatures) {
   ASSERT_NE(bare, nullptr);
   const std::uint64_t revisionBefore = map.revision();
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = mapper.triangulateNewPoints(map, *bare);
 
   EXPECT_TRUE(summary.created.empty());

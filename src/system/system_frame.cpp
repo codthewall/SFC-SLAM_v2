@@ -27,6 +27,7 @@
 #include "map/key_frame.h"
 #include "map/map.h"
 #include "system/system.h"
+#include "system/stage_timings.h"
 #include "system/system_impl.h"
 #include "system/trajectory_sink.h"
 #include "tracking/initializer.h"
@@ -131,8 +132,14 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   input.initialPose = predicted.value_or(currentKeyFrame->pose());
   input.reference = currentKeyFrame;
   input.camera = camera.get();
+  // 局部地图 = 参考帧 + 共视邻居：只投影参考帧自己的点，会让可用地图点在换参考帧
+  // 时断崖式缩水（946 → 253），内点数随之单调下跌直到 LOST。
+  input.map = &map;
 
-  const tracking::SessionResult outcome = session.process(input);
+  const tracking::SessionResult outcome = [&] {
+    const ScopedStageTimer stage(timings.trackMillis);
+    return session.process(input);
+  }();
   if (outcome.enteredLost) {
     motionModel.reset();
     ++framesFailed;
@@ -174,11 +181,14 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   input.correspondenceCount = result.correspondenceCount;
 
   const tracking::KeyFrameDecision decision = decider.decide(input);
-  // 关键帧判定的每一项计数都打出来：只看到「一直不插」时，无法反推是被帧数、
-  // 跟踪比例还是内点比例拦下的，而这三者的修法完全不同。
-  spdlog::debug("System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，跟踪 {}/{}，内点 {}/{}）",
-                frame.timestamp, decision.describe(), framesSinceLastKeyFrame, result.inlierCount,
-                input.referenceMapPoints, result.inlierCount, result.correspondenceCount);
+  // 漏斗计数：参考帧地图点到「可用对应」之间有两道门，恒等式
+  // 参考点 = 跳过投影 + 跳过匹配 + 对应。两者修法不同（前者查位姿与几何，
+  // 后者查半径、阈值与特征密度），只看到最终内点数时无法区分。
+  spdlog::debug(
+      "System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，参考点 {}，跳过投影 {}，跳过匹配 {}，"
+      "对应 {}，内点 {}）",
+      frame.timestamp, decision.describe(), framesSinceLastKeyFrame, input.referenceMapPoints,
+      result.skippedProjection, result.skippedMatch, result.correspondenceCount, result.inlierCount);
   if (!decision.insert) {
     ++framesSinceLastKeyFrame;
     report.status = FrameStatus::kTracked;

@@ -16,6 +16,9 @@ enum class KeyFrameDecisionReason {
   kAccepted,
   /// 距上一关键帧已到强制上限，即使跟踪健康也插入（保底）。
   kForcedByMaxInterval,
+  /// 紧急通道：跟踪点已掉到参考帧的很小一部分（且内点绝对数仍够），
+  /// 不等最小间隔立刻插入——此时再等几帧就没有可用参考帧了。
+  kAcceptedEmergency,
   /// 跟踪相对参考帧仍然充分，且未到强制上限——没有插入的理由。
   kTrackingStillStrong,
   /// 跟踪确实变弱，但距上一关键帧还不够久。
@@ -46,6 +49,17 @@ struct KeyFrameDecisionConfig {
   std::size_t minTrackedPoints = 15;
   /// c3：内点占 3D-2D 对应的最低比例。
   double minInlierRatio = 0.25;
+  /// 紧急通道阈值：跟踪点占参考帧可见点的比例低于此值，判定「跟踪正在崩」。
+  ///
+  /// 0.25 与原版 ORB-SLAM `nTrackedMapPoints < nRefMatches * 0.25` 一致。它比
+  /// `maxTrackedRatio` 苛刻得多，正是这个「苛刻」让它能区分「需要换参考帧」和
+  /// 「马上就没了」：前者还能等最小间隔，后者一秒都等不了。
+  double emergencyTrackedRatio = 0.25;
+  /// 紧急通道的内点绝对数下限：位姿可信要数内点个数，不看比例。
+  ///
+  /// 崩塌时比例天然很低（29/166 = 0.17），用比例当闸门等于在北风里关窗——
+  /// 越是需要插帧的时刻，比例越难看。
+  std::size_t minInlierCount = 20;
 };
 
 /// 一次判定的输入。
@@ -93,6 +107,11 @@ struct KeyFrameDecision {
  * - `c3` 位姿可靠：`inlierCount / correspondenceCount ≥ minInlierRatio`。
  *
  * 插入条件为 `c1 && c2 && c3`（另需局部建图空闲）。
+ *
+ * 另有一条**紧急通道**：跟踪点掉到 `emergencyTrackedRatio` 以下且内点数仍达
+ * `minInlierCount` 时，跳过 `c1` 的间隔闸门与 `c3` 的比例闸门直接插入。少了它，
+ * 跟踪崩塌的那几帧会先被记成 `kTooSoon`，等间隔够了跟踪点已经掉到
+ * `minTrackedPoints` 以下，`c2` 连「变弱」都不再成立，随即整段丢失。
  *
  * **`c2` 的方向是这里最容易写反的一处**。原版 `thRefRatio = 0.9` 是拿来判
  * 「相对参考帧丢了多少点」，属于「需要新参考帧」的信号；把它读成「跟踪要

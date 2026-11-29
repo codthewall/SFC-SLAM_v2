@@ -34,6 +34,15 @@ std::vector<const KeyFrame*> MapPoint::observingKeyFrames() const {
   return keyFrames;
 }
 
+void MapPoint::foldDepthObservation(const Eigen::Vector3d& positionFromDepth) {
+  if (!positionFromDepth.allFinite()) {
+    return;
+  }
+  ++mDepthObservationCount;
+  const double weight = 1.0 / static_cast<double>(mDepthObservationCount);
+  mPosition += weight * (positionFromDepth - mPosition);
+}
+
 void MapPoint::addObservation(const KeyFrame* keyFrame, const Observation& observation) {
   if (keyFrame == nullptr) {
     return;

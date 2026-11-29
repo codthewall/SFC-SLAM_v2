@@ -56,10 +56,13 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_EQ(settings.tracking.maxFramesBetweenKeyFrames, 30);
   EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMaxTrackedRatio, 0.9);
   EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMinInlierRatio, 0.25);
+  EXPECT_DOUBLE_EQ(settings.tracking.keyFrameEmergencyTrackedRatio, 0.25);
+  EXPECT_EQ(settings.tracking.keyFrameMinInlierCount, 20);
 
   EXPECT_DOUBLE_EQ(settings.localMapping.minParallaxDeg, 1.0);
   EXPECT_DOUBLE_EQ(settings.localMapping.maxReprojectionError, 4.0);
-  EXPECT_EQ(settings.localMapping.minObservations, 2);
+  EXPECT_EQ(settings.localMapping.minObservations, 1);
+  EXPECT_TRUE(settings.localMapping.useMeasuredDepth);
   EXPECT_DOUBLE_EQ(settings.localMapping.redundantKeyFrameRatio, 0.9);
 
   EXPECT_EQ(settings.optimization.maxIterations, 20);

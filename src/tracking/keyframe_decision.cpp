@@ -51,6 +51,9 @@ std::string KeyFrameDecision::describe() const {
     case KeyFrameDecisionReason::kForcedByMaxInterval:
       text = "插入关键帧：距上一关键帧已达强制上限";
       break;
+    case KeyFrameDecisionReason::kAcceptedEmergency:
+      text = "插入关键帧：跟踪即将崩，紧急补参考帧";
+      break;
     case KeyFrameDecisionReason::kTrackingStillStrong:
       text = "不插入：跟踪仍然充分，暂不需要新参考帧";
       break;
@@ -84,6 +87,11 @@ KeyFrameDecider::KeyFrameDecider(KeyFrameDecisionConfig config) : mConfig(config
   }
   requireRatio(mConfig.maxTrackedRatio, "maxTrackedRatio");
   requireRatio(mConfig.minInlierRatio, "minInlierRatio");
+  requireRatio(mConfig.emergencyTrackedRatio, "emergencyTrackedRatio");
+  if (mConfig.minInlierCount < 4) {
+    throw std::invalid_argument("KeyFrameDecider: minInlierCount 必须大于等于 4，当前 " +
+                                std::to_string(mConfig.minInlierCount));
+  }
 }
 
 KeyFrameDecision KeyFrameDecider::decide(const KeyFrameDecisionInput& input) const {
@@ -94,12 +102,27 @@ KeyFrameDecision KeyFrameDecider::decide(const KeyFrameDecisionInput& input) con
   // 两个插入理由：c2「跟踪变弱，需要新参考帧」与 c1b「太久没插了，给个保底」。
   const bool trackingWeak = trackingIsWeak(input, mConfig);
   const bool forcedByInterval = input.framesSinceLastKeyFrame >= mConfig.maxFramesBetweenKeyFrames;
+  // 紧急通道：跟踪点只剩参考帧可见点的一小撮。它不等最小间隔，因为崩塌是逐帧
+  // 加速的——这一次放过去，下一帧内点就掉到 minInliers 以下，连位姿都没有了。
+  const bool emergency =
+      input.framesSinceLastKeyFrame > 0 && input.referenceMapPoints > 0 &&
+      decision.trackedRatio < mConfig.emergencyTrackedRatio &&
+      input.inlierCount >= mConfig.minInlierCount;
 
   // 顺序即优先级：先判「该不该插」，再判「现在能不能插」。
   // 这样日志里出现 kTooSoon 时，读的人立刻知道「跟踪确实弱了，只是还没到点」，
   // 而不是误以为质量有问题。
-  if (!trackingWeak && !forcedByInterval) {
+  if (!trackingWeak && !forcedByInterval && !emergency) {
     decision.reason = KeyFrameDecisionReason::kTrackingStillStrong;
+    return decision;
+  }
+  if (emergency) {
+    if (!input.localMappingIdle) {
+      decision.reason = KeyFrameDecisionReason::kMappingBusy;
+      return decision;
+    }
+    decision.insert = true;
+    decision.reason = KeyFrameDecisionReason::kAcceptedEmergency;
     return decision;
   }
   // c1a 只约束「因为变弱而插」；c1b 强制路径上 framesSinceLastKeyFrame 已经
@@ -114,7 +137,9 @@ KeyFrameDecision KeyFrameDecider::decide(const KeyFrameDecisionInput& input) con
   }
   // c3 排在最后：它是唯一「就算前面都成立也不该插」的否决项。位姿不可靠时
   // 插进去的关键帧会把误差写进地图，比不插更糟——强制插帧也不例外。
-  if (input.correspondenceCount == 0 || decision.inlierRatio < mConfig.minInlierRatio) {
+  // 内点数与内点比例两条都要过：比例高但只有 5 个内点时位姿同样定不住。
+  if (input.inlierCount < mConfig.minInlierCount || input.correspondenceCount == 0 ||
+      decision.inlierRatio < mConfig.minInlierRatio) {
     decision.reason = KeyFrameDecisionReason::kTooFewInliers;
     return decision;
   }

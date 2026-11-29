@@ -96,6 +96,69 @@ std::optional<std::size_t> nearestFreeFeature(const map::KeyFrame& keyFrame,
   return best;
 }
 
+/// 由关键帧位姿与该特征处的实测深度反投影出世界点；无有效深度返回 nullopt。
+std::optional<Eigen::Vector3d> worldPointFromDepth(const map::KeyFrame& keyFrame,
+                                                   std::size_t featureIndex) {
+  const std::vector<features::KeyPoint>& keyPoints = keyFrame.features().keyPoints;
+  if (featureIndex >= keyPoints.size()) {
+    return std::nullopt;
+  }
+  const std::optional<double> depth =
+      detail::depthAtPixel(keyFrame.depthMeters(), keyPoints[featureIndex].pixel);
+  if (!depth.has_value()) {
+    return std::nullopt;
+  }
+  const Eigen::Vector3d pointCamera = keyPoints[featureIndex].bearing * *depth;
+  return utils::rotationOf(keyFrame.pose()) * pointCamera + utils::translationOf(keyFrame.pose());
+}
+
+/// 融合单个候选点；新增了观测返回 true。
+///
+/// 深度在这里干两件事：先当守门人（与地图点所在表面差太远就判为错挂），
+/// 再当一份独立量测参与位置平均。
+bool fuseOnePoint(map::Map& map, const map::KeyFrame& keyFrame, const camera::Camera& camera,
+                  std::vector<bool>& occupied, map::MapPoint* point,
+                  const LocalFuseConfig& config, LocalFuseSummary& summary) {
+  const Eigen::Vector3d position = point->position();
+  const std::optional<Eigen::Vector2d> pixel = projectToPixel(camera, keyFrame.pose(), position);
+  if (!pixel.has_value()) {
+    ++summary.skippedProjection;
+    return false;
+  }
+  // 深度下限检查放在投影之后：极近的点虽然投得上，像素位置却对噪声极敏感。
+  const Eigen::Vector3d pointCamera = utils::rotationOf(keyFrame.pose()).transpose() *
+                                      (position - utils::translationOf(keyFrame.pose()));
+  if (!(pointCamera.z() > config.minDepthMeters)) {
+    ++summary.skippedProjection;
+    return false;
+  }
+  const std::optional<std::size_t> feature = nearestFreeFeature(
+      keyFrame, occupied, *pixel, config.searchRadiusPixels * config.searchRadiusPixels);
+  if (!feature.has_value()) {
+    ++summary.skippedNoFeature;
+    return false;
+  }
+  const std::optional<Eigen::Vector3d> fromDepth = worldPointFromDepth(keyFrame, *feature);
+  // 深度不符只否决「折平均」，不否决「挂观测」：拒绝挂观测会让三角化把同一个特征再建一遍点，
+  // 实测（633 帧，深度不符 84~454 条/关键帧）会把地图堆成重复点并在第 168 帧丢跟踪。
+  const bool depthAgrees =
+      fromDepth.has_value() && (*fromDepth - position).norm() <= config.maxDepthMismatchMeters;
+  if (!map.addObservation(map.keyFrame(keyFrame.id()), point, *feature)) {
+    ++summary.skippedNoFeature;
+    return false;
+  }
+  occupied[*feature] = true;
+  if (fromDepth.has_value() && !depthAgrees) {
+    ++summary.foldSkippedDepthMismatch;
+    return true;
+  }
+  if (depthAgrees && config.foldMeasuredDepthIntoPointPosition) {
+    point->foldDepthObservation(*fromDepth);
+    ++summary.depthFoldedObservations;
+  }
+  return true;
+}
+
 }  // namespace
 
 std::string validateLocalFuseConfig(const LocalFuseConfig& config) {
@@ -127,41 +190,17 @@ LocalFuseSummary fuseNewKeyFrame(map::Map& map, const map::KeyFrame& keyFrame,
   std::vector<bool> occupied = detail::mappedFeatureMask(keyFrame);
   const std::vector<map::MapPoint*> candidates =
       collectCandidatePoints(map, keyFrame, seedFrame, config.maxCovisibleKeyFrames);
-  const double radiusSquared = config.searchRadiusPixels * config.searchRadiusPixels;
 
   for (map::MapPoint* point : candidates) {
     ++summary.examinedPoints;
-    const Eigen::Vector3d position = point->position();
-    const std::optional<Eigen::Vector2d> pixel =
-        projectToPixel(*camera, keyFrame.pose(), position);
-    if (!pixel.has_value()) {
-      ++summary.skippedProjection;
-      continue;
-    }
-    // 深度检查放在投影之后：`project` 已排除相机后方的点，但极近的点虽然投得上、
-    // 像素位置却对噪声极敏感，挂上去等于给 BA 一条错误约束。
-    const Eigen::Vector3d pointCamera = utils::rotationOf(keyFrame.pose()).transpose() *
-                                        (position - utils::translationOf(keyFrame.pose()));
-    if (!(pointCamera.z() > config.minDepthMeters)) {
-      ++summary.skippedProjection;
-      continue;
-    }
-    const std::optional<std::size_t> feature =
-        nearestFreeFeature(keyFrame, occupied, *pixel, radiusSquared);
-    if (!feature.has_value()) {
-      ++summary.skippedNoFeature;
-      continue;
-    }
-    if (map.addObservation(map.keyFrame(keyFrame.id()), point, *feature)) {
-      occupied[*feature] = true;
+    if (fuseOnePoint(map, keyFrame, *camera, occupied, point, config, summary)) {
       ++summary.addedObservations;
-    } else {
-      ++summary.skippedNoFeature;
     }
   }
 
-  spdlog::debug("LocalFuse: 关键帧 {} 融合完成，检查 {} 点，新增 {} 观测", keyFrame.id(),
-                summary.examinedPoints, summary.addedObservations);
+  spdlog::debug("LocalFuse: 关键帧 {} 融合完成，检查 {} 点，新增 {} 观测（带深度 {}，深度不符 {}）",
+                keyFrame.id(), summary.examinedPoints, summary.addedObservations,
+                summary.depthFoldedObservations, summary.foldSkippedDepthMismatch);
   return summary;
 }
 

@@ -21,6 +21,7 @@
 
 #include "camera/camera.h"
 #include "optimization/g2o_optimizer.h"
+#include "tracking/local_map.h"
 #include "tracking/pnp_solver.h"
 #include "tracking/projection_match.h"
 
@@ -147,11 +148,10 @@ void applyRefinement(const optimization::Optimizer& optimizer, const camera::Cam
 /// 用 Tracker 配置拼一份 PnP 请求（把配置字段搬到求解器入参）。
 [[nodiscard]] detail::PnpRequest makePnpRequest(
     const TrackerConfig& config, const std::vector<TrackedCorrespondence>& correspondences,
-    const camera::Camera& camera, const utils::Mat4& initialPose) {
+    const camera::Camera& camera) {
   detail::PnpRequest request;
   request.correspondences = &correspondences;
   request.camera = &camera;
-  request.initialPose = initialPose;
   request.reprojectionError = config.pnpReprojectionError;
   request.iterations = config.pnpIterations;
   request.confidence = config.pnpConfidence;
@@ -199,10 +199,10 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
                                                         const map::KeyFrame& reference,
                                                         const camera::Camera& camera) const {
   MatchingResult result;
-  const std::vector<const map::MapPoint*> mapPoints = reference.observedMapPoints();
-  result.correspondences.reserve(mapPoints.size());
+  const std::vector<detail::CandidateMapPoint> candidates = detail::collectCandidateMapPoints(
+      detail::LocalMapRequest{&reference, input.map, input.localMapKeyFrames});
+  result.correspondences.reserve(candidates.size());
 
-  const cv::Mat& referenceDescriptors = reference.features().descriptors;
   std::vector<unsigned char> used(input.features.keyPoints.size(), 0);
   detail::MatchContext context;
   context.features = &input.features;
@@ -210,27 +210,23 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
   context.radiusSquared = mConfig.searchRadiusPixels * mConfig.searchRadiusPixels;
   context.maxDistance = mConfig.maxHammingDistance;
 
-  for (const map::MapPoint* mapPoint : mapPoints) {
-    if (mapPoint == nullptr || mapPoint->isBad()) {
-      continue;
-    }
-    // 参考帧里「哪个特征看到了这个点」——它同时也是该点描述子的来源。
-    const std::optional<std::size_t> referenceIndex = reference.featureIndexOf(mapPoint);
-    if (!referenceIndex.has_value() ||
-        static_cast<int>(*referenceIndex) >= referenceDescriptors.rows) {
+  for (const detail::CandidateMapPoint& candidate : candidates) {
+    const map::KeyFrame& descriptorFrame = *candidate.descriptorFrame;
+    const cv::Mat& descriptors = descriptorFrame.features().descriptors;
+    if (static_cast<int>(candidate.featureIndex) >= descriptors.rows) {
       ++result.skippedProjection;
       continue;
     }
 
     const std::optional<Eigen::Vector2d> projected =
-        detail::projectWorldPoint(camera, input.initialPose, mapPoint->position());
+        detail::projectWorldPoint(camera, input.initialPose, candidate.point->position());
     if (!projected.has_value() || !camera.isInsideImage(*projected)) {
       ++result.skippedProjection;
       continue;
     }
 
     const std::optional<std::size_t> matched = detail::matchWithinRadius(
-        context, referenceDescriptors.row(static_cast<int>(*referenceIndex)), *projected);
+        context, descriptors.row(static_cast<int>(candidate.featureIndex)), *projected);
     if (!matched.has_value()) {
       ++result.skippedMatch;
       continue;
@@ -238,7 +234,7 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
 
     used[*matched] = 1;
     TrackedCorrespondence correspondence;
-    correspondence.pointWorld = mapPoint->position();
+    correspondence.pointWorld = candidate.point->position();
     correspondence.featureIndex = *matched;
     correspondence.pixel = input.features.keyPoints[*matched].pixel;
     result.correspondences.push_back(correspondence);
@@ -263,7 +259,7 @@ TrackOutcome Tracker::track(const TrackInput& input) const {
 
   std::vector<int> pnpInliers;
   const std::optional<utils::Mat4> pnpPose = detail::solvePnpPose(
-      makePnpRequest(mConfig, matching.correspondences, camera, input.initialPose), pnpInliers);
+      makePnpRequest(mConfig, matching.correspondences, camera), pnpInliers);
   if (!pnpPose.has_value()) {
     return makeError(TrackingErrorCode::kPnpFailure,
                      "跟踪失败：solvePnPRansac 未能求出解（对应 " +

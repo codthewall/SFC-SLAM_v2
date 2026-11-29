@@ -99,11 +99,15 @@ TEST(KeyFrameDecision, IgnoresWeakRatioWhenTooFewPoints) {
 }
 
 /// 跟踪点数刚好等于下限时已可采信，比例达标就应判「变弱」。
+///
+/// 参考点取 50（比例 0.3）：既过 `minTrackedPoints`，又不触发 0.25 的紧急通道——
+/// 这条用例测的是 c2 的下限，不是紧急通道。
 TEST(KeyFrameDecision, AcceptsTrackingCountAtLowerBound) {
   KeyFrameDecisionInput input = acceptedInput();
   input.trackedMapPoints = 15;  // == minTrackedPoints
-  input.referenceMapPoints = 100;
+  input.referenceMapPoints = 50;
   input.inlierCount = 50;
+  input.correspondenceCount = 50;
   const KeyFrameDecision decision = decideDefault(input);
   EXPECT_TRUE(decision.insert);
   EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kAccepted);
@@ -284,6 +288,8 @@ TEST(KeyFrameDecision, ConfigIsReturnedVerbatim) {
   EXPECT_DOUBLE_EQ(decider.config().maxTrackedRatio, 0.33);
   EXPECT_EQ(decider.config().minTrackedPoints, 42);
   EXPECT_DOUBLE_EQ(decider.config().minInlierRatio, 0.44);
+  EXPECT_DOUBLE_EQ(decider.config().emergencyTrackedRatio, 0.25);
+  EXPECT_EQ(decider.config().minInlierCount, 20);
 }
 
 // ---------------------------------------------------------------- 文案
@@ -369,6 +375,73 @@ TEST(KeyFrameDecision, DefaultConfigMatchesSettings) {
   EXPECT_DOUBLE_EQ(config.maxTrackedRatio, 0.9);
   EXPECT_EQ(config.minTrackedPoints, 15);
   EXPECT_DOUBLE_EQ(config.minInlierRatio, 0.25);
+  EXPECT_DOUBLE_EQ(config.emergencyTrackedRatio, 0.25);
+  EXPECT_EQ(config.minInlierCount, 20);
+}
+
+// ---------------------------------------------------------------- 紧急通道
+
+/// 崩塌通道：跟踪点只剩参考帧的一小撮时，不等最小间隔也要插。
+///
+/// 这一条对应实测里第 60 帧之后的场景：对应数还有 166、内点 29（都过得了
+/// `minInlierCount`），但跟踪点比例 29/166 已经掉到 0.17，隔帧照样累加，
+/// 而距离上一关键帧只有 3 帧——没有这条通道就只能等到崩成 LOST。
+TEST(KeyFrameDecision, EmergencyInsertsDespiteFrameGap) {
+  KeyFrameDecisionInput input;
+  input.framesSinceLastKeyFrame = 3;  // 远小于 minFramesBetweenKeyFrames
+  input.localMappingIdle = true;
+  input.trackedMapPoints = 17;
+  input.referenceMapPoints = 100;  // 0.17 < 0.25
+  input.inlierCount = 29;
+  input.correspondenceCount = 166;  // 内点比例 0.17，低于 minInlierRatio——紧急通道不看它
+
+  const KeyFrameDecision decision = KeyFrameDecider{}.decide(input);
+  EXPECT_TRUE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kAcceptedEmergency);
+}
+
+/// 紧急通道仍有底线：内点绝对数不够就是位姿不可信，插进去只会污染地图。
+TEST(KeyFrameDecision, EmergencyRequiresEnoughInliers) {
+  KeyFrameDecisionInput input;
+  input.framesSinceLastKeyFrame = 3;
+  input.localMappingIdle = true;
+  input.trackedMapPoints = 5;
+  input.referenceMapPoints = 100;
+  input.inlierCount = 12;  // < minInlierCount 20
+  input.correspondenceCount = 40;
+
+  const KeyFrameDecision decision = KeyFrameDecider{}.decide(input);
+  EXPECT_FALSE(decision.insert);
+}
+
+/// 紧急通道也要等局部建图空闲：堆着待处理关键帧时插进去只会越堆越多。
+TEST(KeyFrameDecision, EmergencyNeedsMappingIdle) {
+  KeyFrameDecisionInput input;
+  input.framesSinceLastKeyFrame = 3;
+  input.localMappingIdle = false;
+  input.trackedMapPoints = 5;
+  input.referenceMapPoints = 100;
+  input.inlierCount = 40;
+  input.correspondenceCount = 100;
+
+  const KeyFrameDecision decision = KeyFrameDecider{}.decide(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kMappingBusy);
+}
+
+/// 常规插入路径也要过内点绝对数：20 个对应里 12 个内点比例好看，但点太少。
+TEST(KeyFrameDecision, PlannedInsertRequiresAbsoluteInlierCount) {
+  KeyFrameDecisionInput input;
+  input.framesSinceLastKeyFrame = 20;
+  input.localMappingIdle = true;
+  input.trackedMapPoints = 60;
+  input.referenceMapPoints = 100;  // 0.6，不是紧急通道
+  input.inlierCount = 12;          // < 20
+  input.correspondenceCount = 20;  // 比例 0.6，过得了 minInlierRatio
+
+  const KeyFrameDecision decision = KeyFrameDecider{}.decide(input);
+  EXPECT_FALSE(decision.insert);
+  EXPECT_EQ(decision.reason, KeyFrameDecisionReason::kTooFewInliers);
 }
 
 }  // namespace

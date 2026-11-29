@@ -58,7 +58,7 @@ TEST(LocalMapperFailures, SkipsFeaturesWhoseDepthIsMissing) {
   const MappingMapRig handle = buildMappingMap(map, rig.scene, rig.camera, kMappedPointCount);
   ASSERT_NE(handle.current, nullptr);
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = mapper.triangulateNewPoints(map, *handle.current);
 
   EXPECT_EQ(summary.skippedWithoutDepth, 2U);
@@ -80,7 +80,7 @@ TEST(LocalMapperFailures, SkipsFeaturesThatDoNotMatch) {
   const MappingMapRig handle = buildMappingMap(map, scene, camera, kMappedPointCount);
   ASSERT_NE(handle.current, nullptr);
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = mapper.triangulateNewPoints(map, *handle.current);
 
   EXPECT_TRUE(summary.created.empty());
@@ -101,7 +101,7 @@ TEST(LocalMapperFailures, RejectsMatchesWithTooSmallParallax) {
   const MappingMapRig handle = buildMappingMap(map, scene, camera, kMappedPointCount);
   ASSERT_NE(handle.current, nullptr);
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = mapper.triangulateNewPoints(map, *handle.current);
 
   ASSERT_GT(summary.candidateFeatures, 0U);
@@ -138,7 +138,7 @@ TEST(LocalMapperFailures, RejectsWhenMeasuredDepthDisagrees) {
   const MappingMapRig handle = buildMappingMap(map, rig.scene, rig.camera, kMappedPointCount);
   ASSERT_NE(handle.current, nullptr);
 
-  const mapping::LocalMapper mapper;
+  const mapping::LocalMapper mapper{sfc_slam::test::triangulationOnlyConfig()};
   const mapping::TriangulationSummary summary = mapper.triangulateNewPoints(map, *handle.current);
 
   EXPECT_EQ(summary.rejectedByGeometry, 1U) << "只有一个像素的深度被动过，其余候选都应通过";

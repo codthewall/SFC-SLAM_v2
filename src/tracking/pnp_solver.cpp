@@ -43,34 +43,6 @@ namespace {
   return coefficients;
 }
 
-/**
- * @brief 把 T_world_camera 转成 OpenCV 的 (rvec, tvec)。
- *
- * OpenCV 的外参方向是 world → camera，与项目位姿相反，所以这里必须取逆。
- * 写反了 PnP 会「求解成功但位姿完全不对」，且在单位阵附近看不出来。
- *
- * @return 输入不是刚体变换时返回 false。
- */
-[[nodiscard]] bool toRodriguesParams(const utils::Mat4& pose, cv::Mat& rotationVector,
-                                     cv::Vec3d& translationVector) {
-  if (!utils::isRigidTransform(pose)) {
-    return false;
-  }
-  const utils::Mat4 cameraPose = utils::se3Inverse(pose);
-  const Eigen::Matrix3d rotation = utils::rotationOf(cameraPose);
-  const Eigen::Vector3d translation = utils::translationOf(cameraPose);
-
-  cv::Mat rotationMatrix(3, 3, CV_64F);
-  for (int row = 0; row < 3; ++row) {
-    for (int column = 0; column < 3; ++column) {
-      rotationMatrix.at<double>(row, column) = rotation(row, column);
-    }
-  }
-  cv::Rodrigues(rotationMatrix, rotationVector);
-  translationVector = cv::Vec3d(translation.x(), translation.y(), translation.z());
-  return true;
-}
-
 /// 把 OpenCV 的 (rvec, tvec) 转回 T_world_camera。
 [[nodiscard]] utils::Mat4 fromRodriguesParams(const cv::Mat& rotationVector,
                                               const cv::Vec3d& translationVector) {
@@ -117,11 +89,13 @@ std::optional<utils::Mat4> solvePnpPose(const PnpRequest& request, std::vector<i
   std::vector<cv::Point2d> imagePoints;
   fillObjectAndImagePoints(correspondences, objectPoints, imagePoints);
 
+  // 不让 RANSAC 从位姿初值起步：useExtrinsicGuess=true 配 SOLVEPNP_ITERATIVE 时，
+  // 每一轮假设都从同一个初值做局部迭代，RANSAC 实际退化成「围着初值找一致集」。
+  // 那 ~50% 的错误匹配会把解往一处拉，下一帧的恒速预测又把这个偏差带过去，位姿
+  // 就一路漂——desk2 上相机几乎不动，内点却从 231 单调掉到 29，就是这么来的。
+  // 让 RANSAC 自己解，初值只用来把地图点投影到图里取候选。
   cv::Mat rotationVector;
   cv::Vec3d translationVector;
-  if (!toRodriguesParams(request.initialPose, rotationVector, translationVector)) {
-    return std::nullopt;
-  }
 
   const camera::CameraIntrinsics& intrinsics = request.camera->intrinsics();
   // OpenCV 的 ransacReprojThreshold 形参是 float（配置里是 double），显式转换而不是
@@ -130,8 +104,8 @@ std::optional<utils::Mat4> solvePnpPose(const PnpRequest& request, std::vector<i
   try {
     const bool solved = cv::solvePnPRansac(
         objectPoints, imagePoints, cameraMatrixOf(intrinsics), distortionOf(intrinsics),
-        rotationVector, translationVector, true, request.iterations, reprojectionThreshold,
-        request.confidence, inliers, cv::SOLVEPNP_ITERATIVE);
+        rotationVector, translationVector, /*useExtrinsicGuess=*/false, request.iterations,
+        reprojectionThreshold, request.confidence, inliers, cv::SOLVEPNP_ITERATIVE);
     if (!solved || inliers.empty()) {
       return std::nullopt;
     }

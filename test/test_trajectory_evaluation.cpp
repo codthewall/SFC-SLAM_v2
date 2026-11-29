@@ -146,6 +146,23 @@ TEST(TrajectoryEvaluation, AlignmentRecoversKnownWorldOffset) {
   EXPECT_LT(result.ateRmse, 1e-6) << "纯平移偏移对齐后 ATE 应归零";
 }
 
+TEST(TrajectoryEvaluation, AlignmentRecoversKnownRotationOffset) {
+  // 只平移的偏移里 U=V=I，把旋转写成转置也看不出来。这里必须带真实转角：
+  // 估计 = T_offset * 真值，对齐后的 ATE 应归零，恢复的旋转应是 R_offset^T。
+  const std::vector<TrajectorySample> reference = makeSpiralTrajectory(40);
+  const Eigen::Matrix3d rotation =
+      Eigen::AngleAxisd(0.7, Eigen::Vector3d(1.0, -2.0, 3.0).normalized()).toRotationMatrix();
+  const utils::Mat4 offset = utils::makeTransform(rotation, Eigen::Vector3d(0.3, 0.4, -0.2));
+  const std::vector<TrajectorySample> estimate = offsetTrajectory(reference, offset);
+
+  const EvaluationResult result = evaluateOk(reference, estimate);
+  EXPECT_TRUE(result.aligned);
+  const Eigen::Matrix3d recovered = utils::rotationOf(result.alignment);
+  EXPECT_LT((recovered - rotation.transpose()).norm(), 1e-6)
+      << "对齐旋转应为偏移旋转的转置（估计→真值方向）";
+  EXPECT_LT(result.ateRmse, 1e-6) << "纯刚体偏移对齐后 ATE 应归零";
+}
+
 TEST(TrajectoryEvaluation, WithoutAlignmentAteEqualsOffsetNorm) {
   const std::vector<TrajectorySample> reference = makeSpiralTrajectory(40);
   const Eigen::Vector3d offset(0.1, -0.2, 0.05);

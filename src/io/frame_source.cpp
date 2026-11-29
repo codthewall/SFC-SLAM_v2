@@ -173,66 +173,51 @@ std::vector<FramePair> associateByTimestamp(const std::vector<TimestampedEntry>&
     return depth[lhs].timestamp < depth[rhs].timestamp;
   });
 
-  struct Candidate {
-    double difference = 0.0;
-    std::size_t rgbIndex = 0;
-    std::size_t depthIndex = 0;
-  };
-  std::vector<Candidate> candidates;
+  // 逐帧按时间戳顺序贪心：对每个 rgb 帧，在窗口内挑「还没被用掉的」最近深度帧。
+  //
+  // 这里必须按 rgb 顺序逐个定，而不是把所有 (rgb, depth) 候选按 |Δt| 全局排序后
+  // 统一认领：全局排序会把深度帧优先分给「离得最近的那一帧 rgb」，导致配对在时间上
+  // 不单调（后一帧 rgb 抢走前一帧的深度），前面已经找不到深度的 rgb 帧只能被丢掉。
+  // 实测 desk2 上 640 帧 rgb 只剩 620 帧、且丢掉的是中间帧（如 1305031526.739），
+  // 与 TUM 官方 associate.py 的行为不一致。
+  std::vector<bool> depthUsed(depth.size(), false);
+  std::vector<FramePair> pairs;
+  pairs.reserve(std::min(rgb.size(), depth.size()));
 
   // 双指针滑窗：rgb 时间戳递增 => 窗口下界单调右移，整体 O(n·k)，k 是窗口内条目数。
   std::size_t lower = 0;
-  for (const std::size_t rgbPosition : rgbOrder) {
-    const double target = rgb[rgbPosition].timestamp;
+  for (const std::size_t rgbIndex : rgbOrder) {
+    const double target = rgb[rgbIndex].timestamp;
     while (lower < depthOrder.size() &&
            depth[depthOrder[lower]].timestamp < target - maxDifference) {
       ++lower;
     }
+    std::size_t bestPosition = depthOrder.size();
+    double bestDifference = 0.0;
     for (std::size_t position = lower; position < depthOrder.size(); ++position) {
       const std::size_t depthIndex = depthOrder[position];
       const double delta = depth[depthIndex].timestamp - target;
       if (delta > maxDifference) {
         break;
       }
-      candidates.push_back(Candidate{std::abs(delta), rgbPosition, depthIndex});
+      if (depthUsed[depthIndex]) {
+        continue;
+      }
+      const double difference = std::abs(delta);
+      if (bestPosition == depthOrder.size() || difference < bestDifference) {
+        bestPosition = position;
+        bestDifference = difference;
+      }
     }
+    if (bestPosition == depthOrder.size()) {
+      continue;  // 窗口内的深度帧都被前面的 rgb 用掉了：这一帧没有深度，只能丢
+    }
+    const std::size_t depthIndex = depthOrder[bestPosition];
+    depthUsed[depthIndex] = true;
+    pairs.emplace_back(rgb[rgbIndex], depth[depthIndex]);
   }
 
-  // 先配差值最小的：与 TUM 官方 associate.py 的贪心顺序一致。
-  // 并列时用时间戳兜底排序，保证同样的输入永远得到同样的输出（否则测试会随
-  // 排序实现细节漂移）。
-  std::sort(candidates.begin(), candidates.end(),
-            [&rgb, &depth](const Candidate& lhs, const Candidate& rhs) {
-              if (lhs.difference != rhs.difference) {
-                return lhs.difference < rhs.difference;
-              }
-              const double lhsTime = rgb[lhs.rgbIndex].timestamp;
-              const double rhsTime = rgb[rhs.rgbIndex].timestamp;
-              if (lhsTime != rhsTime) {
-                return lhsTime < rhsTime;
-              }
-              return depth[lhs.depthIndex].timestamp < depth[rhs.depthIndex].timestamp;
-            });
-
-  std::vector<bool> rgbUsed(rgb.size(), false);
-  std::vector<bool> depthUsed(depth.size(), false);
-  std::vector<FramePair> pairs;
-  pairs.reserve(std::min(rgb.size(), depth.size()));
-
-  for (const Candidate& candidate : candidates) {
-    if (rgbUsed[candidate.rgbIndex] || depthUsed[candidate.depthIndex]) {
-      continue;
-    }
-    rgbUsed[candidate.rgbIndex] = true;
-    depthUsed[candidate.depthIndex] = true;
-    pairs.emplace_back(rgb[candidate.rgbIndex], depth[candidate.depthIndex]);
-  }
-
-  // 对外按 RGB 时间戳升序，调用方可以直接顺序消费。
-  std::sort(pairs.begin(), pairs.end(), [](const FramePair& lhs, const FramePair& rhs) {
-    return lhs.first.timestamp < rhs.first.timestamp;
-  });
-
+  // 配对按 rgb 时间戳升序生成（rgbOrder 已升序），调用方可以直接顺序消费。
   return pairs;
 }
 

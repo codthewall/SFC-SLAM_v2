@@ -148,7 +148,7 @@ void appendFrames(const std::vector<map::KeyFrame*>& source, bool fixed, std::ui
   for (map::KeyFrame* frame : source) {
     LocalBaFrame entry;
     entry.keyFrame = frame;
-    // 当前关键帧是这次调整的锚点：它动了，「局部」就没有参照物了。
+    // 只有 pinnedId 那一帧被钉住：没有窗口外锚点时的兜底，或调用方显式要求。
     entry.fixed = fixed || frame->id() == pinnedId;
     BaFrame baFrame;
     baFrame.pose = frame->pose();
@@ -184,8 +184,11 @@ void appendObservations(const map::KeyFrame& frame, std::size_t frameIndex,
 BaInput buildInput(const Window& window, const std::vector<map::MapPoint*>& points,
                    const LocalBaConfig& config) {
   BaInput input;
+  // 没有配置要求时，退回到「有没有锚点都要钉住」：局部 BA 缺深度先验，钉住是唯一的
+  // gauge 约束（见 LocalBaConfig::pinNewestKeyFrame）。
+  const bool pinnedNewest = config.pinNewestKeyFrame || window.fixedFrames.empty();
   const std::uint64_t pinnedId =
-      config.fixCurrentKeyFrame && !window.freeFrames.empty() ? window.freeFrames.front()->id() : 0;
+      pinnedNewest && !window.freeFrames.empty() ? window.freeFrames.front()->id() : 0;
   appendFrames(window.freeFrames, false, pinnedId, input);
   appendFrames(window.fixedFrames, true, 0, input);
 
@@ -236,6 +239,13 @@ void applyResult(const BaInput& input, const OptimizationResult& result, LocalBa
   for (std::size_t index = 0; index < input.mapFrames.size(); ++index) {
     map::KeyFrame* frame = input.mapFrames[index].keyFrame;
     if (!input.frames[index].fixed) {
+      if (index == 0) {
+        // 最新帧被 BA 修正了多少：钉住时应当恒为 0，一旦非 0 说明 gauge 约束失效了。
+        const utils::Mat4 delta = result.poses[index] * utils::se3Inverse(frame->pose());
+        spdlog::debug("LocalBA: 最新帧修正 {:.2f} mm / {:.2f} mrad",
+                      utils::translationOf(delta).norm() * 1000.0,
+                      Eigen::AngleAxisd(utils::rotationOf(delta)).angle() * 1000.0);
+      }
       // validateResult 已保证是刚体变换，这里直接写回。
       frame->setPose(result.poses[index]);
     }

@@ -2,16 +2,17 @@
  * @file local_mapper.cpp
  * @brief 局部建图（三角化部分）的实现。
  *
- * ## RGB-D 的取巧之处，以及为什么仍然做三角化
- * 新关键帧自带深度，所以候选特征的三维位置可以直接量出来。这让匹配从
- * 「全图找最近邻」缩成「在预测像素附近找」：先按深度把点投到共视帧，
- * 再在小窗口里比描述子。窗口一收，误匹配立刻少一个量级。
+ * ## RGB-D：先信实测深度，再谈三角化
+ * 新关键帧自带深度，候选特征的三维位置可以直接量出来。首版把实测深度只当
+ * 匹配预测和几何校验用、位置一律交给两视角三角化求交，理由是「深度在边缘、
+ * 反光、远处薄结构上会整段跳变」。实测下来这个取舍不成立：desk2 的 946 个
+ * 候选里 674~727 个直接死在「共视帧里找不到描述子伙伴」，几何门槛根本没走到，
+ * 地图因此不再增长（每插一个关键帧只多出个位数的点），跟踪在换参考帧后单调崩塌。
  *
- * 但点的最终位置**不用**实测深度，而用两视角三角化的解：实测深度在
- * 深度边缘、反光、远处薄结构上会整段跳变，直接拿来建点会把地图点撒成
- * 一层面粉；三角化用两条独立射线的交点，错得比单帧深度更「讲道理」。
- * 实测深度在这里的角色是**校验**——解出来的深度和它差太远就说明这次
- * 匹配是错的，弃掉。
+ * 现在的分工：
+ * - 有实测深度 → 深度反投影直接建点，写一条观测（位置由深度钉住，不需要第二条射线）；
+ * - 没有深度（深度图的洞、纯单目） → 回落到共视邻域三角化，双观测写库。
+ * 深度边缘的跳变点交给后续剔除与融合处理，而不是在建点阶段就把整片候选饿死。
  */
 
 #include "mapping/local_mapper.h"
@@ -37,28 +38,6 @@
 namespace sfc_slam::mapping {
 
 namespace {
-
-constexpr int kExpectedDepthType = CV_32FC1;
-
-/// 米制深度图在某像素上的值；无深度、越界或非有限时返回 nullopt。
-std::optional<double> depthAtPixel(const cv::Mat& depth, const Eigen::Vector2d& pixel) {
-  if (depth.empty() || depth.type() != kExpectedDepthType) {
-    return std::nullopt;
-  }
-  if (!std::isfinite(pixel.x()) || !std::isfinite(pixel.y())) {
-    return std::nullopt;
-  }
-  const auto column = static_cast<int>(std::lround(pixel.x()));
-  const auto row = static_cast<int>(std::lround(pixel.y()));
-  if (row < 0 || column < 0 || row >= depth.rows || column >= depth.cols) {
-    return std::nullopt;
-  }
-  const float value = depth.at<float>(row, column);
-  if (!std::isfinite(value) || !(value > 0.0f)) {
-    return std::nullopt;
-  }
-  return static_cast<double>(value);
-}
 
 /// 世界点投到某位姿下的像素；不在相机前方或出图时返回 nullopt。
 std::optional<Eigen::Vector2d> projectToPixel(const camera::Camera& camera,
@@ -124,7 +103,7 @@ ViewObservation makeView(const map::KeyFrame& keyFrame, const camera::Camera& ca
   view.pose = keyFrame.pose();
   view.camera = &camera;
   view.pixel = pixel;
-  view.measuredDepthMeters = depthAtPixel(keyFrame.depthMeters(), pixel);
+  view.measuredDepthMeters = detail::depthAtPixel(keyFrame.depthMeters(), pixel);
   return view;
 }
 
@@ -147,7 +126,7 @@ AttemptResult attemptWithPartner(const PartnerContext& context, std::size_t feat
   }
 
   const auto& keyPoint = features.keyPoints[featureIndex];
-  const auto primaryDepth = depthAtPixel(primary.depthMeters(), keyPoint.pixel);
+  const auto primaryDepth = detail::depthAtPixel(primary.depthMeters(), keyPoint.pixel);
   if (!primaryDepth.has_value()) {
     attempt.failure = FailureKind::kNoSeed;
     return attempt;
@@ -232,6 +211,51 @@ void commitPoint(map::Map& map, map::KeyFrame& keyFrame, std::size_t featureInde
   summary.created.push_back(created);
 }
 
+/// 用实测深度建点：只写新关键帧一条观测，位置不需要第二条射线确认。
+void commitDepthPoint(map::Map& map, map::KeyFrame& keyFrame, std::size_t featureIndex,
+                      const Eigen::Vector3d& positionWorld, TriangulationSummary& summary) {
+  map::MapPoint* mapPoint = map.addMapPoint(positionWorld);
+  if (mapPoint == nullptr) {
+    return;
+  }
+  map.addObservation(&keyFrame, mapPoint, featureIndex);
+  TriangulatedPoint created;
+  created.mapPoint = mapPoint;
+  created.featureIndex = featureIndex;
+  // partnerKeyFrameId / parallaxDegrees 保持 0：这条点没有配对帧，没有视差可言。
+  summary.created.push_back(created);
+  ++summary.createdFromDepth;
+}
+
+/// 深度直建的一次尝试结果。
+enum class DepthAttempt {
+  kCommitted,  ///< 已建点并写入地图。
+  kRejected,   ///< 深度存在但不可用（超量程、反投影失败），该特征放弃。
+  kNoDepth     ///< 该像素没有深度（深度图的洞）。
+};
+
+/// 尝试用实测深度给一个特征建点。
+DepthAttempt tryDepthPoint(const LocalMapperConfig& config, map::Map& map, map::KeyFrame& keyFrame,
+                           std::size_t featureIndex, TriangulationSummary& summary) {
+  const auto& keyPoint = keyFrame.features().keyPoints[featureIndex];
+  const std::optional<double> depth = detail::depthAtPixel(keyFrame.depthMeters(), keyPoint.pixel);
+  if (!depth.has_value()) {
+    return DepthAttempt::kNoDepth;
+  }
+  if (*depth < config.triangulation.minDepthMeters ||
+      *depth > config.triangulation.maxDepthMeters) {
+    ++summary.rejectedByGeometry;
+    return DepthAttempt::kRejected;
+  }
+  const auto seed = seedWorldPoint(keyFrame, featureIndex, *depth);
+  if (!seed.has_value()) {
+    ++summary.rejectedByUnprojection;
+    return DepthAttempt::kRejected;
+  }
+  commitDepthPoint(map, keyFrame, featureIndex, *seed, summary);
+  return DepthAttempt::kCommitted;
+}
+
 /// 按失败类别计数。
 void recordFailure(TriangulationSummary& summary, FailureKind failure) {
   switch (failure) {
@@ -285,7 +309,9 @@ TriangulationSummary LocalMapper::triangulateNewPoints(map::Map& map,
   std::vector<map::KeyFrame*> partners;
   std::vector<std::vector<bool>> partnerMapped;
   collectPartners(map, keyFrame, mConfig, partners, partnerMapped);
-  if (partners.empty()) {
+  // 深度直建不需要共视邻域，所以只有「既无深度、又无邻域」时才真的无从下手。
+  const bool depthAvailable = mConfig.useMeasuredDepth && !keyFrame.depthMeters().empty();
+  if (partners.empty() && !depthAvailable) {
     return summary;
   }
 
@@ -297,6 +323,17 @@ TriangulationSummary LocalMapper::triangulateNewPoints(map::Map& map,
 
   for (std::size_t featureIndex = 0; featureIndex < total; ++featureIndex) {
     if (primaryMapped[featureIndex]) {
+      continue;
+    }
+
+    // 有实测深度就直建点：位置已经被深度钉住，不必再要第二条射线。
+    if (mConfig.useMeasuredDepth) {
+      const DepthAttempt attempt = tryDepthPoint(mConfig, map, keyFrame, featureIndex, summary);
+      if (attempt != DepthAttempt::kNoDepth) {
+        continue;
+      }
+      // 深度洞：三角化的种子同样取自实测深度，这里没有第二条路可走。
+      ++summary.skippedWithoutDepth;
       continue;
     }
 

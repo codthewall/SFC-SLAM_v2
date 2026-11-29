@@ -1,0 +1,102 @@
+/**
+ * @file test_system_module_configs.cpp
+ * @brief 配置投影的回归测试：剔除门槛与 BA 门槛必须分开取。
+ *
+ * 单独一份的理由：这里测的是「一个数值喂给谁」这件事本身，不跑建图也不看轨迹。
+ * 曾经的缺陷正是这一层把「最小观测数」同时喂给 BA 和剔除，RGB-D 深度初始化点只挂
+ * 一个观测，于是第一次局部建图就把它们全判成弱点点摘掉，地图越建越小直到跟踪丢失。
+ */
+
+#include <cstddef>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "io/settings.h"
+#include "local_culling_fixture.h"
+#include "map/map.h"
+#include "mapping/local_culling.h"
+#include "system/module_configs.h"
+#include "system_pipeline_fixture.h"
+
+namespace sfc_slam {
+namespace {
+
+using mapping::cullMapPoints;
+using system::makeModuleConfigs;
+using system::ModuleConfigs;
+using test::buildCullingMap;
+using test::CullingHandles;
+using test::cullingSummaryOf;
+using test::liveObserverCount;
+using test::makeTimelineRig;
+using test::pipelineSettings;
+using test::TimelineRig;
+
+/// 取一份按指定最小观测数配置的投影结果。
+ModuleConfigs configsWithMinObservations(int minObservations) {
+  io::Settings settings = pipelineSettings();
+  settings.localMapping.minObservations = minObservations;
+  return makeModuleConfigs(settings);
+}
+
+/// 造一张「每个点只被首帧观测」的图：这正是 RGB-D 深度初始化的形态。
+CullingHandles buildSingleViewMap(map::Map& map, const TimelineRig& rig) {
+  std::vector<std::vector<std::size_t>> plan(rig.truthPoses.size());
+  for (std::size_t index = 0; index < rig.points.size(); ++index) {
+    plan.front().push_back(index);
+  }
+  return buildCullingMap(map, rig, plan);
+}
+
+TEST(SystemModuleConfigs, CullingAllowsSingleObservationPoints) {
+  const ModuleConfigs configs = configsWithMinObservations(1);
+  EXPECT_EQ(configs.culling.minObservationsPerPoint, 1u) << "RGB-D 深度点只挂一个观测也是合法点";
+  EXPECT_EQ(configs.localBa.minObservationsPerPoint, 2u) << "BA 仍然只优化有足够约束力的点";
+}
+
+TEST(SystemModuleConfigs, CullingHonoursRaisedSetting) {
+  const ModuleConfigs configs = configsWithMinObservations(3);
+  EXPECT_EQ(configs.culling.minObservationsPerPoint, 3u);
+  EXPECT_EQ(configs.localBa.minObservationsPerPoint, 3u);
+  EXPECT_EQ(configs.culling.redundantObservationThreshold, 4u) << "冗余门槛必须严格大于合格门槛";
+}
+
+TEST(SystemModuleConfigs, DepthInitializedPointsSurviveCulling) {
+  map::Map map;
+  const TimelineRig rig = makeTimelineRig(3, 16);
+  const CullingHandles handles = buildSingleViewMap(map, rig);
+  ASSERT_GT(handles.points.size(), 0u);
+  ASSERT_EQ(liveObserverCount(*handles.points.front()), 1u);
+
+  const ModuleConfigs configs = configsWithMinObservations(1);
+  const mapping::CullingOutcome outcome = cullMapPoints(map, configs.culling);
+  const auto* summary = cullingSummaryOf(outcome);
+  ASSERT_NE(summary, nullptr);
+  EXPECT_TRUE(summary->removedMapPointIds.empty()) << "只有一个观测的深度点不该被摘";
+  EXPECT_EQ(map.mapPoints().size(), handles.points.size());
+}
+
+TEST(SystemModuleConfigs, MonocularThresholdWouldDeleteDepthPoints) {
+  map::Map map;
+  const TimelineRig rig = makeTimelineRig(3, 16);
+  const CullingHandles handles = buildSingleViewMap(map, rig);
+  ASSERT_GT(handles.points.size(), 0u);
+  // 必须在剔除之前读观测数：剔除会析构地图点，之后再用这些指针就是悬垂访问。
+  const std::size_t observationsBefore = liveObserverCount(*handles.points.front());
+
+  // 复现缺陷的形态：把 BA 的门槛套到剔除上，深度点会被整批摘掉。
+  mapping::LocalCullingConfig monocular = configsWithMinObservations(1).culling;
+  monocular.minObservationsPerPoint = 2;
+  monocular.redundantObservationThreshold = 3;
+
+  const mapping::CullingOutcome outcome = cullMapPoints(map, monocular);
+  const auto* summary = cullingSummaryOf(outcome);
+  ASSERT_NE(summary, nullptr);
+  EXPECT_EQ(observationsBefore, 1u);
+  EXPECT_EQ(summary->examinedMapPoints, handles.points.size());
+  EXPECT_EQ(summary->removedMapPointIds.size(), handles.points.size());
+}
+
+}  // namespace
+}  // namespace sfc_slam

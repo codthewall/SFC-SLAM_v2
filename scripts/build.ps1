@@ -71,7 +71,9 @@ if ($Clean) {
 function Invoke-InMsvcEnv {
   param([string]$Command)
 
-  $batch = "@echo off`r`ncall `"$vcvars`" >nul 2>&1`r`nif errorlevel 1 exit /b 1`r`n$Command`r`n"
+  # 顺序不能反：vcvars64.bat 会用注册表里的 PATH 重新拼一遍环境变量，
+  # 先加进去的 ninja/cmake 会被它挤掉，configure 于是报「找不到 Ninja」。
+  $batch = "@echo off`r`ncall `"$vcvars`" >nul 2>&1`r`nif errorlevel 1 exit /b 1`r`nset `"PATH=$ninjaBin;$cmakeBin;%PATH%`"`r`n$Command`r`n"
   $tmp = [System.IO.Path]::GetTempFileName() + '.bat'
   Set-Content -Path $tmp -Value $batch -Encoding ASCII
   try {
@@ -88,7 +90,15 @@ Push-Location $repoRoot
 try {
   if ($Configure) {
     Write-Host "=== Configure (preset=$preset) ===" -ForegroundColor Cyan
-    Invoke-InMsvcEnv "cmake --preset $preset"
+    # manifest 模式每次 configure 都要去 GitHub 拉 vcpkg registry 的 baseline，
+    # 断网或网络抖动时直接 configure 失败。仓库里已经有一份装好的
+    # vcpkg_installed/，存在时就走它，把依赖解析变成本地操作。
+    $localDeps = Join-Path $repoRoot 'vcpkg_installed'
+    $configureArgs = "cmake --preset $preset"
+    if (Test-Path $localDeps) {
+      $configureArgs += " -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_INSTALLED_DIR=$localDeps"
+    }
+    Invoke-InMsvcEnv $configureArgs
   }
   if ($Build) {
     Write-Host "=== Build (preset=$preset) ===" -ForegroundColor Cyan

@@ -30,6 +30,7 @@
 #include "mapping/local_mapper.h"
 #include "optimization/optimizer.h"
 #include "system/system.h"
+#include "system/stage_timings.h"
 #include "system/system_impl.h"
 #include "utils/se3.h"
 
@@ -54,29 +55,42 @@ bool System::Impl::insertKeyFrame(const io::Frame& frame, const features::Featur
 
 void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame* seedFrame) {
   // 顺序：融合 → 三角化 → 局部 BA → 剔除，四步都不能换（理由见文件头）。
-  const mapping::LocalFuseSummary fused =
-      mapping::fuseNewKeyFrame(map, keyFrame, seedFrame, configs.localFuse);
+  ++timings.keyFrames;
+  const mapping::LocalFuseSummary fused = [&] {
+    const ScopedStageTimer stage(timings.fuseMillis);
+    return mapping::fuseNewKeyFrame(map, keyFrame, seedFrame, configs.localFuse);
+  }();
 
-  const mapping::TriangulationSummary triangulated = localMapper.triangulateNewPoints(map, keyFrame);
+  const mapping::TriangulationSummary triangulated = [&] {
+    const ScopedStageTimer stage(timings.triangulateMillis);
+    return localMapper.triangulateNewPoints(map, keyFrame);
+  }();
 
   if (!triangulated.created.empty()) {
-    const mapping::LocalBaOutcome adjusted =
-        mapping::adjustLocalMap(map, keyFrame, *optimizer, configs.localBa);
+    const mapping::LocalBaOutcome adjusted = [&] {
+      const ScopedStageTimer stage(timings.baMillis);
+      return mapping::adjustLocalMap(map, keyFrame, *optimizer, configs.localBa);
+    }();
     if (const auto* error = std::get_if<optimization::OptimizationError>(&adjusted)) {
       spdlog::warn("System: 关键帧 {} 的局部优化失败，保留三角化结果：{}", keyFrame.id(),
                    error->describe());
     }
   }
 
-  const mapping::CullingOutcome culled = mapping::cullLocalMap(map, keyFrame, configs.culling);
+  const mapping::CullingOutcome culled = [&] {
+    const ScopedStageTimer stage(timings.cullMillis);
+    return mapping::cullLocalMap(map, keyFrame, configs.culling);
+  }();
   if (const auto* error = std::get_if<mapping::CullingError>(&culled)) {
     spdlog::warn("System: 关键帧 {} 的剔除失败：{}", keyFrame.id(), error->describe());
     return;
   }
   const mapping::CullingSummary& summary = std::get<mapping::CullingSummary>(culled);
-  spdlog::debug("System: 关键帧 {} 局部建图完成，融合 {} 观测，新增点 {}，摘点 {}，摘帧 {}",
+  spdlog::debug("System: 关键帧 {} 局部建图完成，融合 {} 观测，新增点 {}（深度直建 {}），"
+                "摘点 {}，摘帧 {}",
                 keyFrame.id(), fused.addedObservations, triangulated.created.size(),
-                summary.removedMapPointIds.size(), summary.removedKeyFrameIds.size());
+                triangulated.createdFromDepth, summary.removedMapPointIds.size(),
+                summary.removedKeyFrameIds.size());
 }
 
 }  // namespace sfc_slam::system

@@ -140,5 +140,11 @@ inline const mapping::CullingError* cullingErrorOf(const mapping::CullingOutcome
   return std::get_if<mapping::CullingError>(&outcome);
 }
 
+// 上面两个助手返回的是指向 outcome 内部的指针，传临时对象必挂：临时在表达式结束时销毁，
+// 断言随后读的是已释放内存（实测表现为 size() 随机为 0，或 reserve 抛 "vector too long"）。
+// 删除右值重载，让「cullingSummaryOf(cullMapPoints(...))」在编译期就崩掉，逼调用方先绑变量。
+inline const mapping::CullingSummary* cullingSummaryOf(mapping::CullingOutcome&& outcome) = delete;
+inline const mapping::CullingError* cullingErrorOf(mapping::CullingOutcome&& outcome) = delete;
+
 }  // namespace test
 }  // namespace sfc_slam

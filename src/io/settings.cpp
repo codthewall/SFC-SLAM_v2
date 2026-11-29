@@ -225,6 +225,11 @@ TrackingSettings readTracking(Reader& reader) {
                                                            tracking.keyFrameMaxTrackedRatio);
   tracking.keyFrameMinInlierRatio = reader.require<double>(section, prefix, "keyFrameMinInlierRatio",
                                                           tracking.keyFrameMinInlierRatio);
+  tracking.keyFrameEmergencyTrackedRatio =
+      reader.require<double>(section, prefix, "keyFrameEmergencyTrackedRatio",
+                             tracking.keyFrameEmergencyTrackedRatio);
+  tracking.keyFrameMinInlierCount = reader.require<int>(section, prefix, "keyFrameMinInlierCount",
+                                                       tracking.keyFrameMinInlierCount);
 
   checkIntAtLeast(reader, prefix + ".motionModelWindow", tracking.motionModelWindow, 1);
   checkDoubleAtLeast(reader, prefix + ".pnpReprojectionError", tracking.pnpReprojectionError, 1e-9);
@@ -242,6 +247,10 @@ TrackingSettings readTracking(Reader& reader) {
              1.0 + 1e-12, "");
   checkRange(reader, prefix + ".keyFrameMinInlierRatio", tracking.keyFrameMinInlierRatio, 0.0,
              1.0 + 1e-12, "");
+  checkRange(reader, prefix + ".keyFrameEmergencyTrackedRatio", tracking.keyFrameEmergencyTrackedRatio,
+             0.0, 1.0 + 1e-12, "");
+  // 绝对内点下限至少 4：少于 4 个点连 PnP 的 6 自由度都定不住。
+  checkIntAtLeast(reader, prefix + ".keyFrameMinInlierCount", tracking.keyFrameMinInlierCount, 4);
 
   return tracking;
 }
@@ -260,6 +269,8 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
       reader.require<int>(section, prefix, "minObservations", mapping.minObservations);
   mapping.redundantKeyFrameRatio = reader.require<double>(section, prefix, "redundantKeyFrameRatio",
                                                          mapping.redundantKeyFrameRatio);
+  mapping.useMeasuredDepth =
+      reader.require<bool>(section, prefix, "useMeasuredDepth", mapping.useMeasuredDepth);
 
   checkDoubleAtLeast(reader, prefix + ".minParallaxDeg", mapping.minParallaxDeg, 0.0);
   checkDoubleAtLeast(reader, prefix + ".maxReprojectionError", mapping.maxReprojectionError, 1e-9);

@@ -166,7 +166,7 @@ inline io::Settings syntheticSettings() {
   settings.tracking.keyFrameMaxTrackedRatio = 0.5;
   settings.tracking.keyFrameMinInlierRatio = 0.2;
 
-  settings.localMapping.minObservations = 2;
+  settings.localMapping.minObservations = 1;  // RGB-D：深度点单观测是设计形态
   // 阈值取 1.0：剔除判据是「比例严格大于阈值」，取 1.0 即永不摘关键帧。
   // 这样集成测试才能断言「插入了几帧，地图里就有几帧」，而剔除规则本身
   // 由 test_local_culling 系列逐条覆盖（两件事分开测，改一处不会连累另一处）。

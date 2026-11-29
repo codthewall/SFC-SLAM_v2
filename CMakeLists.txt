@@ -142,6 +142,7 @@ target_link_libraries(sfc_optimization PUBLIC
 add_library(sfc_tracking
   src/tracking/initializer.cpp
   src/tracking/keyframe_decision.cpp
+  src/tracking/local_map.cpp
   src/tracking/motion_model.cpp
   src/tracking/pnp_solver.cpp
   src/tracking/projection_match.cpp
@@ -197,6 +198,7 @@ add_library(sfc_system
   src/system/module_configs.cpp
   src/system/system.cpp
   src/system/system_frame.cpp
+  src/system/stage_timings.cpp
   src/system/system_mapping.cpp
 )
 # 三份 system*.cpp 按调用频率切分：对外接口（一次运行一次）、逐帧流水线（每帧
@@ -280,6 +282,8 @@ sfc_add_test(system
   test/test_system_trajectory.cpp
   test/test_system_wiring.cpp
   test/test_system_config.cpp
+  test/test_system_module_configs.cpp
+  test/test_system_stage_timings.cpp
 )
 
 # mapping：三角化几何（test_triangulation*）与局部建图编排（test_local_mapper*）职责不同。
@@ -294,6 +298,8 @@ sfc_add_test(mapping
   test/test_local_mapper.cpp
   test/test_local_mapper_failures.cpp
   test/test_local_mapper_config.cpp
+  test/test_mapping_depth_points.cpp
+  test/test_local_fuse.cpp
   test/test_local_ba.cpp
   test/test_local_culling_decisions.cpp
   test/test_local_culling.cpp
@@ -308,6 +314,7 @@ sfc_add_test(tracking
   test/test_initializer.cpp
   test/test_initializer_errors.cpp
   test/test_keyframe_decision.cpp
+  test/test_tracking_local_map.cpp
   test/test_motion_model.cpp
   test/test_tracker.cpp
   test/test_tracker_errors.cpp

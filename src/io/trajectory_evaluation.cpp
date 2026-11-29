@@ -147,11 +147,15 @@ std::optional<utils::Mat4> estimateAlignment(const std::vector<TrajectoryPair>& 
   const Eigen::Matrix3d u = svd.matrixU();
   const Eigen::Matrix3d v = svd.matrixV();
   Eigen::Matrix3d correction = Eigen::Matrix3d::Identity();
-  // 反射纠正：Umeyama 要求 det(V U^T) = +1，否则会解出镜像。
-  if ((v * u.transpose()).determinant() < 0.0) {
+  // 反射纠正：det(U V^T) 为负说明解出了镜像，翻转最小奇异值对应的轴。
+  if ((u * v.transpose()).determinant() < 0.0) {
     correction(2, 2) = -1.0;
   }
-  const utils::Mat3 rotation = v * correction * u.transpose();
+  // covariance 是 Σ(ref)(est)^T，即 Kabsch 里的 H^T；对它做 SVD 得到的是
+  // H^T = U Σ V^T，因此把 est 转到 ref 的旋转是 U S V^T。写成 V S U^T 会把
+  // 旋转转置成它的反向旋转——两个纯平移的相对偏移下 U=V=I 看不出来，一旦
+  // 出现真实转角就会把 ATE 抬高数倍（实测 desk2 全量 0.105 m → 0.586 m）。
+  const utils::Mat3 rotation = u * correction * v.transpose();
   const utils::Vec3 translation = referenceMean - rotation * estimateMean;
   return utils::makeTransform(rotation, translation);
 }

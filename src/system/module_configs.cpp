@@ -22,11 +22,32 @@ constexpr std::size_t kDefaultMaxCovisibleKeyFrames = 10;
 constexpr int kDefaultLostAfterFailures = 3;
 /// 冗余关键帧判定里「该点被充分观测」的默认门槛。
 constexpr std::size_t kMinimumRedundantObservations = 3;
-/// 一个地图点算「合格」的最低观测次数：1 次观测沿射线无约束。
-constexpr int kMinimumPointObservations = 2;
-/// 局部融合的搜索半径（像素）。取得很小是刻意的：融合只靠几何、不比描述子，
-/// 半径一大就会把邻近的另一个点挂上来，BA 之后位置再也纠不回来。
+/// 局部 BA 的最低观测次数下限：单目三角化的点只有 1 次观测时沿射线无约束，
+/// BA 会把它推到任意远处。
+constexpr int kMinimumBaObservations = 2;
+/// 剔除段的最低观测次数下限。RGB-D 的深度点由实测深度钉住位置，只被一个关键帧
+/// 观测也是合法的；只有观测数归零（唯一观测它的关键帧被剔除）才真的失去支撑。
+/// 与 BA 的门槛分开，是因为两者关心的事不同：BA 要「可优化的约束」，剔除要「还活着」。
+constexpr int kMinimumCullingObservations = 1;
+/// 局部融合的搜索半径（像素）。
+///
+/// 融合只靠几何、不比描述子，半径越大越容易把邻近的另一个点挂上来，而错挂之后
+/// BA 也纠不回来。80 帧快检取 4 与 8 对比过：RPE 平移 RMSE 0.011737 -> 0.011404
+/// （-2.8%）且旋转变差（0.5509° -> 0.5853°），半径不是杠杆，保守地留在 4。
 constexpr double kLocalFuseRadiusPixels = 4.0;
+/// 融合时实测深度与地图点位置的允许偏差（米）。超过它就只挂观测、不折平均：
+/// 最近邻可能落在相邻但不同的表面上（桌沿、屏幕边框这类深度断崖很常见）。
+constexpr double kLocalFuseDepthMismatchMeters = 0.05;
+/// P1-1 的深度融合开关（用实测深度按 1/n 平均去修正地图点位置）。**默认关闭**。
+///
+/// 633 帧全量 A/B 结论（R-028 口径）：
+/// - 关：633/633 跟踪成功、98 关键帧、53182 点，ATE 0.104906 m / RPE 0.014237 m；
+/// - 开：第 167 帧连续 3 帧跟踪失败转入 LOST（PnP 内点 17 -> 5），只走出 167 行轨迹。
+/// 80 帧快检上它还「改善」了 11% RPE，这正是只看短序列会踩的坑：融合把单帧深度噪声
+/// 平均进点位置，短期内更自洽，长期让点沿表面缓慢爬，地图越来越糊，最后崩在跟踪上。
+/// 想再试这条路线，必须先把「1/n 平均带偏」换成带先验的联合估计（例如 BA 里的深度
+/// 先验边），而不是在点位置上打平均。
+constexpr bool kFoldMeasuredDepthIntoPointPosition = false;
 
 io::TumRgbdSourceConfig makeSourceConfig(const io::Settings& settings) {
   io::TumRgbdSourceConfig config;
@@ -61,34 +82,43 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
       settings.tracking.maxFramesBetweenKeyFrames;
   configs.keyFrameDecision.maxTrackedRatio = settings.tracking.keyFrameMaxTrackedRatio;
   configs.keyFrameDecision.minInlierRatio = settings.tracking.keyFrameMinInlierRatio;
+  configs.keyFrameDecision.emergencyTrackedRatio = settings.tracking.keyFrameEmergencyTrackedRatio;
+  configs.keyFrameDecision.minInlierCount =
+      static_cast<std::size_t>(settings.tracking.keyFrameMinInlierCount);
 }
 
 /// 建图侧的配置（三角化、局部 BA、剔除）。
 void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.localMapper.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
   configs.localMapper.maxHammingDistance = settings.featureMatcher.maxHammingDistance;
+  configs.localMapper.useMeasuredDepth = settings.localMapping.useMeasuredDepth;
   configs.localMapper.triangulation.minParallaxDegrees = settings.localMapping.minParallaxDeg;
   configs.localMapper.triangulation.maxReprojectionErrorPixels =
       settings.localMapping.maxReprojectionError;
   configs.localMapper.triangulation.minDepthMeters = settings.camera.depthMin;
   configs.localMapper.triangulation.maxDepthMeters = settings.camera.depthMax;
 
-  // 一次观测的点沿射线没有约束，BA 会把它推到任意远处；这里与剔除保持同一门槛。
-  const std::size_t minObservations = static_cast<std::size_t>(
-      std::max(settings.localMapping.minObservations, kMinimumPointObservations));
+  // 剔除与 BA 用不同的下限：RGB-D 深度点可以只有 1 个观测，剔除它等于拆掉地图；
+  // 但它进不了 BA 的窗口也无所谓，位置已由深度给定。
+  const std::size_t cullingMinObservations = static_cast<std::size_t>(
+      std::max(settings.localMapping.minObservations, kMinimumCullingObservations));
+  const std::size_t baMinObservations =
+      static_cast<std::size_t>(std::max(settings.localMapping.minObservations, kMinimumBaObservations));
   configs.localBa.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
-  configs.localBa.minObservationsPerPoint = minObservations;
+  configs.localBa.minObservationsPerPoint = baMinObservations;
 
   configs.localFuse.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
   configs.localFuse.searchRadiusPixels = kLocalFuseRadiusPixels;
   configs.localFuse.minDepthMeters = settings.camera.depthMin;
+  configs.localFuse.maxDepthMismatchMeters = kLocalFuseDepthMismatchMeters;
+  configs.localFuse.foldMeasuredDepthIntoPointPosition = kFoldMeasuredDepthIntoPointPosition;
 
-  configs.culling.minObservationsPerPoint = minObservations;
+  configs.culling.minObservationsPerPoint = cullingMinObservations;
   configs.culling.redundantKeyFrameRatio = settings.localMapping.redundantKeyFrameRatio;
   // 必须严格大于「一个点算合格」的门槛，否则每个被保留的点都算「充分观测」，
   // 冗余比例恒为 1，所有非当前帧都会被摘掉。
   configs.culling.redundantObservationThreshold =
-      std::max(kMinimumRedundantObservations, minObservations + 1);
+      std::max(kMinimumRedundantObservations, cullingMinObservations + 1);
 }
 
 }  // namespace

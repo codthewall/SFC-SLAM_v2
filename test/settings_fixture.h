@@ -66,10 +66,13 @@ Tracking:
   maxFramesBetweenKeyFrames: 30
   keyFrameMaxTrackedRatio: 0.9
   keyFrameMinInlierRatio: 0.25
+  keyFrameEmergencyTrackedRatio: 0.25
+  keyFrameMinInlierCount: 20
 LocalMapping:
   minParallaxDeg: 1.0
   maxReprojectionError: 4.0
-  minObservations: 2
+  minObservations: 1
+  useMeasuredDepth: true
   redundantKeyFrameRatio: 0.9
 Optimization:
   maxIterations: 20

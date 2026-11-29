@@ -28,6 +28,7 @@
 #include "mapping/local_mapper.h"
 #include "optimization/optimizer.h"
 #include "system/module_configs.h"
+#include "system/stage_timings.h"
 #include "system/system.h"
 #include "tracking/initializer.h"
 #include "tracking/keyframe_decision.h"
@@ -70,6 +71,8 @@ struct System::Impl {
   std::size_t framesProcessed = 0;
   std::size_t framesTracked = 0;
   std::size_t framesFailed = 0;
+  /// 分段耗时累加（P0-2 埋点），运行结束在 shutdown 里汇总输出一次。
+  StageTimings timings;
 
   /// 按需打开数据源；注入的帧源直接可用，因此这里只在自建时才碰磁盘。
   bool ensureFrameSource();

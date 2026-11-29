@@ -5,6 +5,7 @@
 
 #include "mapping/local_match.h"
 
+#include <cmath>
 #include <opencv2/core.hpp>
 
 #include "map/map_point.h"
@@ -12,6 +13,9 @@
 namespace sfc_slam::mapping::detail {
 
 namespace {
+
+/// 深度图必须是 CV_32FC1 的米制图；其它类型说明上游单位没换算，直接当无效处理。
+constexpr int kExpectedDepthType = CV_32FC1;
 
 /// 遍历窗口内未关联特征，维护最优与次优距离。
 struct BestTwo {
@@ -80,6 +84,25 @@ std::optional<MatchResult> findMatchNear(const cv::Mat& primaryDescriptor,
   result.featureIndex = bestTwo.index;
   result.distance = bestTwo.best;
   return result;
+}
+
+std::optional<double> depthAtPixel(const cv::Mat& depth, const Eigen::Vector2d& pixel) {
+  if (depth.empty() || depth.type() != kExpectedDepthType) {
+    return std::nullopt;
+  }
+  if (!std::isfinite(pixel.x()) || !std::isfinite(pixel.y())) {
+    return std::nullopt;
+  }
+  const auto column = static_cast<int>(std::lround(pixel.x()));
+  const auto row = static_cast<int>(std::lround(pixel.y()));
+  if (row < 0 || column < 0 || row >= depth.rows || column >= depth.cols) {
+    return std::nullopt;
+  }
+  const float value = depth.at<float>(row, column);
+  if (!std::isfinite(value) || !(value > 0.0f)) {
+    return std::nullopt;
+  }
+  return static_cast<double>(value);
 }
 
 std::vector<bool> mappedFeatureMask(const map::KeyFrame& keyFrame) {

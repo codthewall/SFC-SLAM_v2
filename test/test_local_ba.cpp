@@ -118,20 +118,58 @@ TEST(LocalBa, ReportsChi2Decrease) {
       << "终止卡方比初始还大：" << summary->initialChi2 << " -> " << summary->finalChi2;
 }
 
-TEST(LocalBa, CurrentKeyFrameIsPinnedAndNotMoved) {
+TEST(LocalBa, ExplicitPinKeepsNewestKeyFrameFixed) {
   LocalBaHarness harness;
   test::perturbTimeline(harness.handles, 0.02, 0.005, 20261201u, 0.05);
   const utils::Mat4 before = harness.current().pose();
 
+  // 显式要求钉住：这条测的是「钉住时位姿一个比特都不动」，不是默认策略。
+  LocalBaConfig config;
+  config.pinNewestKeyFrame = true;
+
   optimization::G2oOptimizer optimizer;
-  const mapping::LocalBaOutcome outcome = mapping::adjustLocalMap(harness.map, harness.current(), optimizer);
+  const mapping::LocalBaOutcome outcome =
+      mapping::adjustLocalMap(harness.map, harness.current(), optimizer, config);
   const LocalBaSummary* summary = localBaSummaryOf(outcome);
   ASSERT_NE(summary, nullptr) << "局部优化失败";
 
   ASSERT_FALSE(summary->window.empty());
   EXPECT_EQ(summary->window.front().keyFrame, &harness.current());
-  EXPECT_TRUE(summary->window.front().fixed) << "当前关键帧必须被钉住，否则窗口没有锚点";
+  EXPECT_TRUE(summary->window.front().fixed) << "显式钉住时必须 fixed";
   EXPECT_LT((harness.current().pose() - before).cwiseAbs().maxCoeff(), kAlignmentTolerance);
+}
+
+TEST(LocalBa, KeepsNewestKeyFramePinnedEvenWithOuterAnchors) {
+  LocalBaHarness harness;
+  // 只把点和最新帧推歪，前面 3 帧留在真值上——它们会落在窗口外，成为固定帧。
+  test::perturbPoints(harness.handles, 0.05, 20261202u);
+  test::DeterministicRandom random(20261203u);
+  harness.current().setPose(test::perturbPose(harness.current().pose(), 0.05, 0.01, random));
+
+  // 窗口只留 2 帧（当前 + 1 个共视邻居），其余邻居落到窗口外成为固定帧。
+  LocalBaConfig config;
+  config.maxCovisibleKeyFrames = 1;
+
+  optimization::G2oOptimizer optimizer;
+  const mapping::LocalBaOutcome outcome =
+      mapping::adjustLocalMap(harness.map, harness.current(), optimizer, config);
+  const LocalBaSummary* summary = localBaSummaryOf(outcome);
+  ASSERT_NE(summary, nullptr) << "局部优化失败";
+
+  std::size_t fixedCount = 0;
+  for (const mapping::LocalBaFrame& entry : summary->window) {
+    if (entry.fixed) {
+      ++fixedCount;
+    }
+  }
+  ASSERT_GT(fixedCount, 1U) << "这条测试要的是「窗口外有锚点」，没有就测不到 gauge";
+
+  // 即使窗口外有固定帧，最新帧也必须钉住：放开它等于放开整窗的平移零空间，
+  // 实测会滑出 0.6~1.7 m 而 chi2 照样收敛（见 LocalBaConfig::pinNewestKeyFrame）。
+  ASSERT_FALSE(summary->window.empty());
+  EXPECT_EQ(summary->window.front().keyFrame, &harness.current());
+  EXPECT_TRUE(summary->window.front().fixed)
+      << "最新帧被放开会沿近似零空间滑走，位姿误差不可能靠这条路径下降";
 }
 
 TEST(LocalBa, FixedFramesKeepTheirPoses) {

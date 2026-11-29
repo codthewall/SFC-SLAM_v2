@@ -60,6 +60,21 @@ class MapPoint {
   /// 更新位置（三角化或 BA 之后调用）。
   void setPosition(const Eigen::Vector3d& position) { mPosition = position; }
 
+  /**
+   * @brief 用一次「像素 + 实测深度」量到的世界点参与位置的多观测平均。
+   *
+   * 位置按 1/n 的运行平均更新（n 为含初始值在内的样本数），而不是直接覆盖：
+   * 覆盖会让点位在相邻关键帧之间来回跳，BA 每次都要重新收敛；平均则单调收敛，
+   * 且单帧位姿误差按 1/√n 被摊薄。
+   *
+   * @param positionFromDepth 由该关键帧位姿与深度反投影得到的世界坐标（米）。
+   * @note 非有限值直接忽略，不污染已有点位。
+   */
+  void foldDepthObservation(const Eigen::Vector3d& positionFromDepth);
+
+  /// 已参与位置平均的深度样本数（初始位置计为 1）。
+  [[nodiscard]] std::uint32_t depthObservationCount() const { return mDepthObservationCount; }
+
   /// 观测到本点的关键帧数量。
   [[nodiscard]] std::size_t observationCount() const { return mObservations.size(); }
 
@@ -94,6 +109,8 @@ class MapPoint {
   std::uint64_t mId;
   Eigen::Vector3d mPosition;
   std::map<const KeyFrame*, Observation> mObservations;
+  /// 参与位置平均的深度样本数；构造时置 1，把初始位置本身算作第一个样本。
+  std::uint32_t mDepthObservationCount = 1;
   bool mBad = false;
 };
 

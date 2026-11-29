@@ -102,6 +102,17 @@ struct TrackingSettings {
   double keyFrameMaxTrackedRatio = 0.9;
   /// 内点比例下限。
   double keyFrameMinInlierRatio = 0.25;
+  /// 紧急插帧：跟踪点掉到参考帧可见点的这个比例以下时，跳过最小间隔立刻插帧。
+  ///
+  /// 没有这条通道时，跟踪崩塌只会在 `framesSinceLastKeyFrame < minFrames` 那几帧里
+  /// 被记成 kTooSoon，等间隔够了跟踪点早已掉到 minTrackedPoints 以下，判定器连
+  /// 「变弱」都不再认为成立，于是十帧内内点归零、整段丢失。
+  double keyFrameEmergencyTrackedRatio = 0.25;
+  /// 内点的绝对数量下限：位姿可信与否看「有几个内点」，而不是「占对应数的比例」。
+  ///
+  /// 比例在崩塌时天然很低（例如 29/166 = 0.17），拿比例当闸门等于在最需要插帧时
+  /// 否决插帧。原版 ORB-SLAM 用的是 `mnMatchesInliers > 15` 这种绝对下限。
+  int keyFrameMinInlierCount = 20;
 };
 
 /**
@@ -113,9 +124,19 @@ struct LocalMappingSettings {
   /// 三角化后重投影误差上限（像素）。
   double maxReprojectionError = 4.0;
   /// 地图点被判为劣质的最小观测次数。
-  int minObservations = 2;
+  ///
+  /// RGB-D 下取 1：深度反投影建出的点天生只有一条观测（位置由实测深度钉住，
+  /// 不需要第二视角三角化来约束），取 2 会在第一次局部建图时把整批合法点剔除。
+  /// 局部 BA 另有 2 次观测的独立下限（`module_configs` 的 kMinimumBaObservations）。
+  int minObservations = 1;
   /// 冗余关键帧判定的观测比例阈值。
   double redundantKeyFrameRatio = 0.9;
+  /**
+   * RGB-D：新关键帧的未建点特征有实测深度时，直接用深度反投影建点。
+   *
+   * 关掉就退回「一律两视角三角化」的旧行为，只用于对拍与回退，正常应为 true。
+   */
+  bool useMeasuredDepth = true;
 };
 
 /**
