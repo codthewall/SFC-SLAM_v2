@@ -352,10 +352,19 @@ FrameSource ──► Frame(RGB + Depth)
 
 #### 步骤 6.1：RGB-D 初始化（首帧建图）
 - **目标**：首帧作为第一个 `KeyFrame`，用深度反投影生成初始 `MapPoint` 集合。
-- **产出**：`src/tracking/initializer.h/.cpp` + 单测。
+- **产出**：`src/tracking/initializer.h/.cpp` + 单测（`test/test_initializer.cpp`、`test/test_initializer_errors.cpp`、`test/initializer_fixture.h`）。
 - **验收标准**：
   - 合成首帧 + 已知深度，反投影出的地图点 3D 坐标与真值一致。
   - 深度缺失区域的地图点被正确跳过。
+  - 三类跳过（图像外 / 深度为 0 / 超量程）分别计数，不静默丢弃。
+  - 点数不足时返回带原因的错误，**且地图保持不变**（不留半成品）。
+- **实施记录**：
+  - **先空跑再写地图**。实现分两遍：第一遍只统计可用点，达到 `minMapPoints` 才在第二遍真正创建关键帧与地图点。理由：一旦先建了关键帧再发现点数不足，地图就处于半成品状态 —— 上层既不能重试（会重复建帧）也不能继续（跟踪必然凑不够内点），只能整图丢弃重来。`test_initializer_errors.cpp` 的 `expectCleanFailure` 把这条钉成断言。
+  - **深度是光轴 Z，不是欧氏距离**。相机系坐标 = `bearing * depth(Z)`。TUM 的 16 位深度量化值就是沿光轴的 Z，若按欧氏距离缩放，图上越靠边缘的点偏得越多，而症状只是「初始化后精度不佳」。`FirstFramePoseBecomesWorldOrigin` 直接断言 `position().z() == depth`。
+  - **`bearing` 复用提取阶段的去畸变结果**。`features::KeyPoint::bearing` 在 P2.1 提取时就填好了归一化射线，初始化不必再对每个特征做牛顿迭代去畸变；落在畸变有效域外的像素在提取阶段已被丢弃，因此这里不会出现「射线无效」的第四类跳过。
+  - **深度图类型必须是 `CV_32FC1`**。上游若忘了走 `convertDepthToMeters`（16 位原始量化值），错误的量级是 5000 倍，但症状又会伪装成「初始化成功、跟踪全崩」。所以这里直接拒绝非 `CV_32FC1` 输入，并在错误文本里点名该先调哪个函数。
+  - **深度范围取闭区间**。`[depthMin, depthMax]` 两端都保留，`KeepsDepthRangeBoundaries` 用 0.1 / 10.0 两个边界值固定这条。
+  - **配置校验在构造时抛 `std::invalid_argument`**。深度范围反转、`minMapPoints == 0`、`depthMin < 0` 都是编程错误，属启动期就该暴露的问题，不该等到跑数据时才以「初始化失败」的形式出现。
 - **回退点**：`tag p6.1-init`。
 
 #### 步骤 6.2：恒速模型 + PnP 跟踪
