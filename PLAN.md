@@ -540,7 +540,13 @@ FrameSource ──► Frame(RGB + Depth)
 
   - **端到端实测（desk2，2026-11-29）**：620 帧数据源，首帧初始化 946 点，跟踪成功 40 帧后连续 3 帧失败转 LOST（时间戳 1305031528.208 起，PnP 内点 19 / 16，低于下限 20），轨迹写出 40 行，地图 3 关键帧 264 点；评测关联 33 对，ATE RMSE 0.077752 m、中位数 0.061086 m、最大 0.167756 m、离群 0；RPE 32 步，平移 RMSE 0.015623 m、旋转 RMSE 1.121388 deg。**验收 1 是「通过但受限」**：ATE/RPE 均能输出且数值量级合理（存活段内真值净位移约 0.65 m，即「走 0.65 m 偏 7.8 cm」），但跟踪只覆盖前 40 帧（约 1.4 s），远未覆盖 24.86 s 全序列。失败点明确是内点数差一点，不是匹配崩掉，故不改阈值来「通过」，留给 v0.1.0 之后处理。
 
-  - **刻意保留的一条 debug 日志**：`src/system/system.cpp:201` 附近的 `spdlog::debug("System: 时间戳 ... 关键帧判定 ...")` 把帧数、跟踪比例、内点比例一次打全。只看到「一直不插」时无法反推是被哪条闸门拦下的，而这三者的修法完全不同——本轮 c2 方向缺陷正是靠它定位的。debug 级别不影响默认 info 输出。
+  - **刻意保留的一条 debug 日志**：`src/system/system_frame.cpp:179` 的 `spdlog::debug("System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，跟踪 {}/{}，内点 {}/{}）", ...)` 把帧数、跟踪比例、内点比例一次打全（P8.2 收尾拆分前它在 `src/system/system.cpp:201`，随 `afterTracking` 一起搬到了 `system_frame.cpp`）。只看到「一直不插」时无法反推是被哪条闸门拦下的，而这三者的修法完全不同——本轮 c2 方向缺陷正是靠它定位的。debug 级别不影响默认 info 输出。
+
+  - **收尾时按 R-012 又拆了一轮，五个文件全部降到 400 行以内（提交 `c080e9b`）**。之前一直以为合规，是因为用 `Get-Content` 数行——PS 5.1 下它按 ANSI 解码，会把中文行尾的换行吞掉，系统性少算（`system.cpp` 数出 389，实际 423）。改用 `[System.IO.File]::ReadAllLines($path).Count` 复核才发现 P8.1 基线时就已经超限。拆分方式：
+    - `src/system/system.cpp` 423 → `system.cpp` 173（生命周期 / 配置加载 / 帧入口 / getter）+ `system_frame.cpp` 199（`ensureFrameSource`/`initializeFrame`/`trackFrame`/`afterTracking`，按**调用频率**分界）+ `system_mapping.cpp` 82（`insertKeyFrame`/`runLocalMapping`，按**时间尺度**分界）+ `system_impl.h` 90（`struct System::Impl` 完整定义）。`Impl` 单独放头文件是因为三份 .cpp 都要用它，放在任一 .cpp 里都会被其余两份复制一份，迟早分叉。
+    - 测试按**子主题**拆，共用构造助手抽到 fixture 头（`namespace sfc_slam::test`，不产生目标文件）：`test_system` 426 → 128/106/117/82（pipeline/trajectory/wiring/config）+ `system_pipeline_fixture.h`；`test_feature_matcher` 423 → 255/136 + `feature_matcher_fixture.h`；`test_triangulation` 403 → 152/215 + `triangulation_fixture.h`；`test_local_mapper` 426 → 189/150/88 + `local_mapper_fixture.h`。**用例总数保持 444 不变**——拆分只搬代码，不增删断言。
+    - 同步把 R-002（允许 `test_<module>_<subtopic>.cpp` 与 `<module>_fixture.h`）和 R-008（常量命名由「全大写加下划线」改为 `k` 前缀 PascalCase，因为 `src` 内项目自有常量与枚举值 290 处全是 `k` 前缀、47 处 UPPER_SNAKE 全是 OpenCV/Eigen 宏）写进 `CODE-RULES.md`。
+    - 验证：clean 全量重建零 error 零 warning，`ctest` 9/9 passed，`src`/`test`/`tools` 下超 400 行文件数为 0。
 
 - **回退点**：`tag p8.2-eval` = 首版里程碑 `v0.1.0`。
 
