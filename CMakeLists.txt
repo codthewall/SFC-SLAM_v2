@@ -164,7 +164,12 @@ endfunction()
 sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
 sfc_add_test(camera test/test_camera.cpp)
 sfc_add_test(features test/test_features.cpp test/test_feature_matcher.cpp)
-sfc_add_test(io test/test_settings.cpp test/test_frame_source.cpp)
+sfc_add_test(io
+  test/test_settings.cpp
+  test/test_settings_validation.cpp
+  test/test_frame_source.cpp
+  test/test_tum_rgbd_source.cpp
+)
 sfc_add_test(map test/test_covisibility_graph.cpp test/test_map.cpp)
 # optimization 拆两个源文件：雅可比对拍（reprojection_edge）与求解器行为（optimizer）。
 sfc_add_test(optimization

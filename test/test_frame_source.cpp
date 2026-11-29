@@ -1,68 +1,25 @@
+/**
+ * @file test_frame_source.cpp
+ * @brief 深度换算、时间戳解析与关联的验收。
+ *
+ * 关注点是「纯函数」这一层：给什么输入、出什么输出、错了报哪个字段。
+ * `TumRgbdSource` 的端到端行为（开目录、读图、跳过坏帧）在
+ * test_tum_rgbd_source.cpp。临时目录与合成数据集夹具在 frame_source_fixture.h。
+ */
+
 #include <gtest/gtest.h>
 
 #include <opencv2/core.hpp>
-#include <opencv2/imgcodecs.hpp>
 
-#include <filesystem>
-#include <fstream>
-#include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "frame_source_fixture.h"
 #include "io/frame_source.h"
 
 namespace sfc_slam::io {
 namespace {
-
-/// 一个会自动清理的临时目录，用来放合成的数据集。
-class TempDir {
- public:
-  TempDir() {
-    static int counter = 0;
-    mPath = std::filesystem::temp_directory_path() /
-            ("sfc_slam_framesource_" + std::to_string(++counter));
-    std::error_code ignored;
-    std::filesystem::remove_all(mPath, ignored);
-    std::filesystem::create_directories(mPath);
-  }
-
-  ~TempDir() {
-    std::error_code ignored;
-    std::filesystem::remove_all(mPath, ignored);
-  }
-
-  TempDir(const TempDir&) = delete;
-  TempDir& operator=(const TempDir&) = delete;
-
-  [[nodiscard]] std::filesystem::path path() const { return mPath; }
-
-  /// 相对路径建目录并写文本文件，返回文件绝对路径。
-  std::string writeText(const std::string& relative, const std::string& content) {
-    const std::filesystem::path target = mPath / relative;
-    std::filesystem::create_directories(target.parent_path());
-    std::ofstream stream(target, std::ios::binary);
-    stream << content;
-    stream.close();
-    return target.string();
-  }
-
- private:
-  std::filesystem::path mPath;
-};
-
-/// 写一张 8 位三通道图，像素值由 seed 决定，便于区分不同帧。
-void writeColorImage(const std::filesystem::path& path, int seed) {
-  std::filesystem::create_directories(path.parent_path());
-  cv::Mat image(8, 8, CV_8UC3, cv::Scalar(seed, seed + 1, seed + 2));
-  EXPECT_TRUE(cv::imwrite(path.string(), image));
-}
-
-/// 写一张 16 位深度图，全部填充同一个原始量化值。
-void writeDepthImage(const std::filesystem::path& path, unsigned short rawValue) {
-  std::filesystem::create_directories(path.parent_path());
-  cv::Mat depth(8, 8, CV_16UC1, cv::Scalar(rawValue));
-  EXPECT_TRUE(cv::imwrite(path.string(), depth));
-}
 
 // ---------- convertDepthToMeters ----------
 
@@ -106,8 +63,8 @@ TEST(ConvertDepthToMeters, ClipsValuesOutsideValidRangeToZero) {
 TEST(ConvertDepthToMeters, KeepsBoundaryValues) {
   // 闭区间：恰好等于上下限的值算有效，否则「标定好的量程」在边界上凭空白丢一层。
   cv::Mat raw(1, 2, CV_16UC1);
-  raw.at<unsigned short>(0, 0) = 500;   // 0.1 m == depthMin
-  raw.at<unsigned short>(0, 1) = 50000; // 10.0 m == depthMax
+  raw.at<unsigned short>(0, 0) = 500;    // 0.1 m == depthMin
+  raw.at<unsigned short>(0, 1) = 50000;  // 10.0 m == depthMax
 
   const cv::Mat meters = convertDepthToMeters(raw, 5000.0, 0.1, 10.0);
   EXPECT_FLOAT_EQ(meters.at<float>(0, 0), 0.1F);
@@ -336,162 +293,7 @@ TEST(AssociateByTimestamp, RejectsNegativeTolerance) {
   EXPECT_THROW(static_cast<void>(associateByTimestamp(rgb, rgb, -0.02)), std::invalid_argument);
 }
 
-// ---------- TumRgbdSource ----------
-
-/// 造一个最小可跑的合成数据集：2 帧，深度 16 位量化值 5000 = 1 米 = 有效。
-struct SyntheticDataset {
-  TempDir dir;
-  std::string root;
-
-  SyntheticDataset() {
-    root = dir.path().string();
-    writeColorImage(dir.path() / "rgb" / "1.0.png", 10);
-    writeColorImage(dir.path() / "rgb" / "2.0.png", 20);
-    writeDepthImage(dir.path() / "depth" / "0.99.png", 5000);
-    writeDepthImage(dir.path() / "depth" / "1.99.png", 2500);
-
-    dir.writeText("rgb.txt",
-                  "# timestamp filename\n"
-                  "1.000000 rgb/1.0.png\n"
-                  "2.000000 rgb/2.0.png\n");
-    dir.writeText("depth.txt",
-                  "# timestamp filename\n"
-                  "0.990000 depth/0.99.png\n"
-                  "1.990000 depth/1.99.png\n");
-  }
-
-  TumRgbdSourceConfig config() const {
-    TumRgbdSourceConfig result;
-    result.datasetPath = root;
-    result.depthScale = 5000.0;
-    result.depthMin = 0.1;
-    result.depthMax = 10.0;
-    result.throttle = false;
-    return result;
-  }
-};
-
-TEST(TumRgbdSource, OpensAndReadsAllFrames) {
-  SyntheticDataset dataset;
-  auto opened = TumRgbdSource::open(dataset.config());
-  ASSERT_TRUE(std::holds_alternative<std::unique_ptr<TumRgbdSource>>(opened))
-      << std::get<FrameSourceErrors>(opened).front().describe();
-
-  auto& source = *std::get<std::unique_ptr<TumRgbdSource>>(opened);
-  EXPECT_EQ(source.size(), std::size_t{2});
-  EXPECT_FALSE(source.isDone());
-  EXPECT_EQ(source.skippedFrames(), std::size_t{0});
-
-  const auto first = source.next();
-  ASSERT_TRUE(first.has_value());
-  EXPECT_DOUBLE_EQ(first->timestamp, 1.0);
-  EXPECT_EQ(first->color.type(), CV_8UC3);
-  EXPECT_EQ(first->depthMeters.type(), CV_32FC1);
-  EXPECT_FLOAT_EQ(first->depthMeters.at<float>(0, 0), 1.0F);
-  EXPECT_FALSE(first->empty());
-
-  const auto second = source.next();
-  ASSERT_TRUE(second.has_value());
-  EXPECT_DOUBLE_EQ(second->timestamp, 2.0);
-  EXPECT_FLOAT_EQ(second->depthMeters.at<float>(0, 0), 0.5F) << "2500 / 5000 = 0.5 米";
-
-  EXPECT_FALSE(source.next().has_value());
-  EXPECT_TRUE(source.isDone()) << "取完后 isDone 必须为真";
-}
-
-TEST(TumRgbdSource, UsesAssociationsFileWhenProvided) {
-  SyntheticDataset dataset;
-  dataset.dir.writeText("associations.txt",
-                        "2.000000 rgb/2.0.png 1.990000 depth/1.99.png\n");
-
-  TumRgbdSourceConfig config = dataset.config();
-  config.associationsFile = "associations.txt";
-
-  auto opened = TumRgbdSource::open(config);
-  ASSERT_TRUE(std::holds_alternative<std::unique_ptr<TumRgbdSource>>(opened))
-      << std::get<FrameSourceErrors>(opened).front().describe();
-
-  auto& source = *std::get<std::unique_ptr<TumRgbdSource>>(opened);
-  EXPECT_EQ(source.size(), std::size_t{1}) << "给了关联文件就只按它来，不再自动配对";
-  const auto frame = source.next();
-  ASSERT_TRUE(frame.has_value());
-  EXPECT_DOUBLE_EQ(frame->timestamp, 2.0);
-}
-
-TEST(TumRgbdSource, SkipsUnreadableImagesButCountsThem) {
-  SyntheticDataset dataset;
-  // 第二帧的 RGB 指向一个不存在的文件。
-  dataset.dir.writeText("rgb.txt",
-                        "1.000000 rgb/1.0.png\n"
-                        "2.000000 rgb/missing.png\n");
-
-  auto opened = TumRgbdSource::open(dataset.config());
-  ASSERT_TRUE(std::holds_alternative<std::unique_ptr<TumRgbdSource>>(opened));
-  auto& source = *std::get<std::unique_ptr<TumRgbdSource>>(opened);
-
-  const auto frame = source.next();
-  ASSERT_TRUE(frame.has_value()) << "损坏帧应被跳过，继续给出下一帧";
-  EXPECT_DOUBLE_EQ(frame->timestamp, 1.0);
-
-  EXPECT_FALSE(source.next().has_value());
-  EXPECT_EQ(source.skippedFrames(), std::size_t{1}) << "跳过的帧数必须可查，不能静默吞掉";
-}
-
-TEST(TumRgbdSource, ReportsMissingDatasetDirectory) {
-  TumRgbdSourceConfig config;
-  config.datasetPath = "definitely/not/a/dataset";
-  auto opened = TumRgbdSource::open(config);
-  ASSERT_TRUE(std::holds_alternative<FrameSourceErrors>(opened));
-  EXPECT_NE(std::get<FrameSourceErrors>(opened).front().message.find("不存在"), std::string::npos);
-}
-
-TEST(TumRgbdSource, ReportsEmptyDatasetPath) {
-  TumRgbdSourceConfig config;
-  auto opened = TumRgbdSource::open(config);
-  ASSERT_TRUE(std::holds_alternative<FrameSourceErrors>(opened));
-}
-
-TEST(TumRgbdSource, ReportsMissingTimestampFile) {
-  TempDir dir;
-  TumRgbdSourceConfig config;
-  config.datasetPath = dir.path().string();
-  auto opened = TumRgbdSource::open(config);
-  ASSERT_TRUE(std::holds_alternative<FrameSourceErrors>(opened));
-}
-
-TEST(TumRgbdSource, ReportsInvalidDepthParameters) {
-  TempDir dir;
-  TumRgbdSourceConfig config;
-  config.datasetPath = dir.path().string();
-  config.depthScale = 0.0;
-  auto opened = TumRgbdSource::open(config);
-  ASSERT_TRUE(std::holds_alternative<FrameSourceErrors>(opened));
-
-  const auto& errors = std::get<FrameSourceErrors>(opened);
-  bool found = false;
-  for (const auto& error : errors) {
-    if (error.field == "Camera.depthScale") {
-      found = true;
-    }
-  }
-  EXPECT_TRUE(found) << "错误要指明是哪个字段，而不是只说「参数不对」";
-}
-
-TEST(TumRgbdSource, ReportsUnmatchableStreams) {
-  // rgb.txt 与 depth.txt 时间差 5 秒，超出 20ms 容差。
-  TempDir dir;
-  writeColorImage(dir.path() / "rgb" / "1.0.png", 10);
-  writeDepthImage(dir.path() / "depth" / "6.0.png", 5000);
-  dir.writeText("rgb.txt", "1.000000 rgb/1.0.png\n");
-  dir.writeText("depth.txt", "6.000000 depth/6.0.png\n");
-
-  TumRgbdSourceConfig config;
-  config.datasetPath = dir.path().string();
-  auto opened = TumRgbdSource::open(config);
-  ASSERT_TRUE(std::holds_alternative<FrameSourceErrors>(opened));
-  EXPECT_NE(std::get<FrameSourceErrors>(opened).front().message.find("没有任何可配对"),
-            std::string::npos);
-}
+// ---------- FrameSourceError ----------
 
 TEST(FrameSourceError, DescribeOmitsEmptyField) {
   // 花括号初始化里的逗号会被 EXPECT_EQ 宏当成参数分隔符，必须先构造再断言。
