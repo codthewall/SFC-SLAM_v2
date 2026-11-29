@@ -1,0 +1,25 @@
+{
+  "name": "sfc-slam-v2",
+  "version-string": "0.1.0",
+  "description": "SFC-SLAM_v2: 从零实现的模块化 RGB-D 视觉 SLAM 库",
+  "builtin-baseline": "ba33ef1a2fb3c6519e819cd767bb8fd1677f1323",
+  "dependencies": [
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": [
+        "calib3d",
+        "eigen",
+        "jpeg",
+        "png",
+        "thread",
+        "tiff"
+      ]
+    },
+    "eigen3",
+    "g2o",
+    "yaml-cpp",
+    "gtest",
+    "spdlog"
+  ]
+}
