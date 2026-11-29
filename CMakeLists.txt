@@ -154,6 +154,25 @@ target_link_libraries(sfc_tracking PUBLIC
   opencv_calib3d
 )
 
+# mapping：局部建图（三角化）。依赖 map（读写关键帧/地图点与共视图）、
+# camera（反投影与投影）、utils（SE3 位姿）。不依赖 optimization——
+# 三角化是闭式解，LocalBA 在 P7.2 单独接入。
+add_library(sfc_mapping
+  src/mapping/local_match.cpp
+  src/mapping/local_mapper.cpp
+  src/mapping/triangulation.cpp
+)
+target_link_libraries(sfc_mapping PUBLIC
+  sfc_common
+  sfc_map
+  sfc_camera
+  sfc_features
+  sfc_utils
+  Eigen3::Eigen
+  opencv_core
+  spdlog::spdlog
+)
+
 # system：系统编排入口（P0 占位，P8 接入真实模块）
 add_library(sfc_system
   src/system/system.cpp
@@ -202,6 +221,13 @@ sfc_add_test(optimization
   test/test_optimizer_ba.cpp
 )
 sfc_add_test(system test/test_system.cpp)
+
+# mapping：三角化几何（test_triangulation）与局部建图编排（test_local_mapper）职责不同。
+# P7.2 起 LocalBA 的测试也归到这个目标。
+sfc_add_test(mapping
+  test/test_triangulation.cpp
+  test/test_local_mapper.cpp
+)
 
 # tracking 目前只有初始化；P6.2 起 tracker / motion_model 的测试一起归到这个目标。
 # 拆两个源文件：反投影与跳过策略（test_initializer）跟失败路径与配置（..._errors）职责不同。

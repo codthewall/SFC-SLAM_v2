@@ -1,0 +1,140 @@
+#pragma once
+
+/**
+ * @file local_mapper.h
+ * @brief 局部建图：在新关键帧与其共视邻域之间三角化新的地图点。
+ *
+ * ## 职责边界
+ * 本文件只做「产生地图点」这件事，不做优化、不做剔除：
+ * - 优化交给 `optimization::Optimizer::localBundleAdjustment`（P7.2 接入）。
+ * - 剔除交给另一组规则（P7.3）。
+ *
+ * 分开的理由很实际：三角化错、优化不动、剔除过狠，是三种症状完全不同的故障，
+ * 混在一个类里排查时只能靠猜。每步单独可测，出问题就知道停在哪一步。
+ *
+ * ## 为什么匹配要在这里做，而不是复用 `FeatureMatcher`
+ * `FeatureMatcher::match` 是「整帧对整帧」的通用匹配，带双向校验与全量
+ * ratio test，用在局部建图上会误匹配过多：共视关键帧之间本来就重叠很大，
+ * 大部分正确匹配落在「已经观测过同一个地图点」的那些特征上，这些配对本该
+ * 跳过，让它们参与 ratio test 会挤掉真正的候选。
+ *
+ * 所以这里做的是**带排除的定向匹配**：只在两端都「还没关联地图点」的特征里
+ * 找最近邻，再做 ratio test。语义上窄得多，也就能给出更严格的阈值。
+ */
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <Eigen/Core>
+
+#include "mapping/triangulation.h"
+
+namespace sfc_slam::map {
+class KeyFrame;
+class Map;
+class MapPoint;
+}  // namespace sfc_slam::map
+
+namespace sfc_slam::mapping {
+
+/**
+ * @brief 局部建图配置。
+ *
+ * 描述子匹配的两个阈值与 `config/tum_rgbd.yaml` 的 FeatureMatcher 段分离：
+ * 局部建图两端都已有关键帧位姿，几何约束更强，可以比跟踪阶段更严。
+ */
+struct LocalMapperConfig {
+  /// 参与三角化的共视关键帧上限，按共视强度降序取。
+  std::size_t maxCovisibleKeyFrames = 10;
+  /// 在共视帧上搜索匹配的像素半径。
+  ///
+  /// 预测位置来自「新关键帧的实测深度」，误差主要来自深度噪声，
+  /// 30px 在 TUM 的 2~4m 量程上足够覆盖，又不至于放进太多无关特征。
+  double searchRadiusPixels = 30.0;
+  /// 描述子 Hamming 距离上限（0 表示不限制）。
+  int maxHammingDistance = 50;
+  /// 最近邻距离比阈值，越小越严。
+  double nnRatio = 0.8;
+  /// 三角化与几何校验参数。
+  TriangulationConfig triangulation;
+};
+
+/// 一个成功三角化的新地图点及其来源信息。
+struct TriangulatedPoint {
+  /// 新建的地图点，非拥有指针（归 `map::Map` 所有）。
+  map::MapPoint* mapPoint = nullptr;
+  /// 该点在新关键帧里的特征索引。
+  std::size_t featureIndex = 0;
+  /// 与哪个共视关键帧配对三角化出来的（便于回溯）。
+  std::uint64_t partnerKeyFrameId = 0;
+  /// 配对关键帧里的特征索引。
+  std::size_t partnerFeatureIndex = 0;
+  /// 两视角视差（度）。
+  double parallaxDegrees = 0.0;
+};
+
+/**
+ * @brief 一次三角化的统计。
+ *
+ * 每个计数字段都对应一个具体的「没建成」的理由：只有分开计数，
+ * 才能看出地图稀疏是「没匹配上」还是「匹配上了但几何不过关」。
+ */
+struct TriangulationSummary {
+  /// 成功建立的观测与地图点。
+  std::vector<TriangulatedPoint> created;
+  /// 新关键帧里参与考察的特征数（已关联地图点的不算）。
+  std::size_t candidateFeatures = 0;
+  /// 该像素没有有效深度（深度图的洞），无法给出三角化的种子。
+  std::size_t skippedWithoutDepth = 0;
+  /// 在共视邻域里一个描述子匹配都没找到。
+  std::size_t skippedWithoutMatch = 0;
+  /// 匹配上了但被几何校验拒绝。
+  std::size_t rejectedByGeometry = 0;
+  /// 三角化时反投影失败或解在无穷远。
+  std::size_t rejectedByUnprojection = 0;
+  /// 新关键帧里已经关联了地图点、因而无需再三角化的特征数。
+  std::size_t skippedAlreadyMapped = 0;
+};
+
+/**
+ * @brief 局部建图器。
+ *
+ * 无状态：同一份地图、同一个关键帧反复调用会得到一致结果（新建的点会
+ * 从候选里排除，因此第二次调用应当不产生新点）。线程安全性同其它模块：
+ * 不做内部加锁，首版单线程。
+ */
+class LocalMapper {
+ public:
+  /**
+   * @brief 构造。
+   * @param config 配置，非法时抛 `std::invalid_argument`。
+   */
+  explicit LocalMapper(LocalMapperConfig config = {});
+
+  [[nodiscard]] const LocalMapperConfig& config() const { return mConfig; }
+
+  /**
+   * @brief 用共视邻域三角化新地图点，并把观测写进地图。
+   *
+   * 只有通过全部几何校验的点才会创建 `MapPoint`，并给新关键帧与配对关键帧
+   * 各写一条观测。失败的点不留任何痕迹——宁可少建点，也不留半成品观测。
+   *
+   * @param map 地图，是观测关系的唯一写入口。
+   * @param keyFrame 新插入的关键帧，必须已属于 `map`。
+   * @return 本次三角化的统计。
+   */
+  [[nodiscard]] TriangulationSummary triangulateNewPoints(map::Map& map,
+                                                          map::KeyFrame& keyFrame) const;
+
+ private:
+  LocalMapperConfig mConfig;
+};
+
+/**
+ * @brief 校验配置；合法返回空字符串。
+ */
+[[nodiscard]] std::string validateLocalMapperConfig(const LocalMapperConfig& config);
+
+}  // namespace sfc_slam::mapping
