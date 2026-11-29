@@ -98,6 +98,23 @@ target_link_libraries(sfc_io PUBLIC
   opencv_imgcodecs
 )
 
+# map：关键帧 / 地图点 / 共视图。Map 是观测关系与共视图的唯一写入口，
+# 依赖 features（KeyFrame 持有 Features）与 utils（位姿类型）。
+add_library(sfc_map
+  src/map/map_point.cpp
+  src/map/key_frame.cpp
+  src/map/covisibility_graph.cpp
+  src/map/map.cpp
+)
+target_link_libraries(sfc_map PUBLIC
+  sfc_common
+  sfc_features
+  sfc_camera
+  sfc_utils
+  Eigen3::Eigen
+  opencv_core
+)
+
 # system：系统编排入口（P0 占位，P8 接入真实模块）
 add_library(sfc_system
   src/system/system.cpp
@@ -133,6 +150,7 @@ sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
 sfc_add_test(camera test/test_camera.cpp)
 sfc_add_test(features test/test_features.cpp test/test_feature_matcher.cpp)
 sfc_add_test(io test/test_settings.cpp test/test_frame_source.cpp)
+sfc_add_test(map test/test_covisibility_graph.cpp test/test_map.cpp)
 sfc_add_test(system test/test_system.cpp)
 
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是
