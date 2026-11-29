@@ -184,6 +184,26 @@ FrameSource ──► Frame(RGB + Depth)
 - **验收标准**：
   - 两帧已知位姿下匹配点正确率 ≥ 阈值（合成数据对拍）。
   - 距离比阈值剔除明显错误匹配；RANSAC 内点数与真值一致。
+  - 描述子与关键点数量不一致、描述子类型非 CV_8U、两帧描述子字节数不同时必须返回空结果而不是越界读取。
+  - 基础矩阵校验的 `inlierMask` 与返回的内点集合必须一致；RANSAC 求不出模型时返回空，不得放行全部输入。
+- **实施记录**：
+  - 匹配是**暴力 + 双向交叉检验**：1000 点规模是 1e6 次 Hamming 距离，比 FLANN
+    建树更划算；点数涨到万级再换 LSH。Hamming 用 C++20 `std::popcount`，
+    不用 `__popcnt`（MSVC 专有）也不用 `cv::norm(NORM_HAMMING)`（每对匹配构造
+    Mat，分配开销大于计算）。
+  - 最优/次优候选用 `BestCandidate{distance, index}` 把距离与索引一起记住。
+    第一版只存距离，事后还得重扫一遍 O(n²) 才拿回索引——这个坑已在实现中修掉。
+  - 交叉检验走**反向映射表**（O(train) 一张表），不重算一遍 findBestTwo。
+  - **ratio test 取严格判据**「最优 >= nnRatio × 次优 即拒绝」，与 ORB-SLAM2 的
+    `bestDist1 < nnratio * bestDist2` 一致。宽松的 `>` 只在「最优与次优完全相等」
+    时表现不同：那时 ratio 是 0/0，无优劣可分，必须拒绝。这条差异被
+    `RatioTestRejectsExactTie` 抓出来，改判据后通过。
+  - 描述子字节数从 `descriptors.cols` 取，不写死 ORB 的 32 —— 换 64 字节的
+    描述子（BEBLID 等）时匹配器不用改。
+  - RANSAC 无模型时**返回空**而不是返回全部输入：放行错误匹配比丢帧更危险。
+  - 坑：`EXPECT_THROW(FeatureMatcher(cfg), ...)` 里的 `FeatureMatcher(cfg)` 会被
+    C++ 当成变量声明（most vexing parse），要求默认构造函数。必须写成
+    `EXPECT_THROW(FeatureMatcher{cfg}, ...)`。
 - **回退点**：`tag p2.2-matcher`。
 
 ---
