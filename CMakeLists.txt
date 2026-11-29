@@ -134,6 +134,7 @@ target_link_libraries(sfc_optimization PUBLIC
 # 跟踪需要 optimization（motion-only BA 精化）与 opencv_calib3d（solvePnPRansac）。
 add_library(sfc_tracking
   src/tracking/initializer.cpp
+  src/tracking/keyframe_decision.cpp
   src/tracking/motion_model.cpp
   src/tracking/pnp_solver.cpp
   src/tracking/projection_match.cpp
@@ -204,9 +205,11 @@ sfc_add_test(system test/test_system.cpp)
 # tracking 目前只有初始化；P6.2 起 tracker / motion_model 的测试一起归到这个目标。
 # 拆两个源文件：反投影与跳过策略（test_initializer）跟失败路径与配置（..._errors）职责不同。
 # P6.2 追加 motion_model（恒速外推）与 tracker（PnP+BA 端到端）。
+# P6.3 追加 keyframe_decision（三条闸门与阈值边界）。
 sfc_add_test(tracking
   test/test_initializer.cpp
   test/test_initializer_errors.cpp
+  test/test_keyframe_decision.cpp
   test/test_motion_model.cpp
   test/test_tracker.cpp
   test/test_tracker_errors.cpp
