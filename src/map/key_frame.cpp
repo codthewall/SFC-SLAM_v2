@@ -1,6 +1,9 @@
 #include "map/key_frame.h"
 
+#include <algorithm>
 #include <utility>
+
+#include "map/map_point.h"
 
 namespace sfc_slam::map {
 
@@ -32,6 +35,10 @@ std::vector<const MapPoint*> KeyFrame::observedMapPoints() const {
   for (const auto& [mapPoint, featureIndex] : mObservations) {
     mapPoints.push_back(mapPoint);
   }
+  // 同 MapPoint::observingKeyFrames：std::map 的键是指针，遍历给的是地址序。
+  // 对外承诺「按编号升序」，这里补排序，避免调用方拿到随分配器变化的结果。
+  std::sort(mapPoints.begin(), mapPoints.end(),
+            [](const MapPoint* lhs, const MapPoint* rhs) { return lhs->id() < rhs->id(); });
   return mapPoints;
 }
 

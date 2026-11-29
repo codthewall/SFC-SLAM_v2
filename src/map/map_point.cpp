@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "map/key_frame.h"
+
 namespace sfc_slam::map {
 
 MapPoint::MapPoint(std::uint64_t id, const Eigen::Vector3d& position)
@@ -25,6 +27,10 @@ std::vector<const KeyFrame*> MapPoint::observingKeyFrames() const {
   for (const auto& [keyFrame, observation] : mObservations) {
     keyFrames.push_back(keyFrame);
   }
+  // 容器以指针为键，遍历顺序是地址序而非编号序；局部建图按编号取共视邻域，
+  // 顺序必须稳定（否则同一份地图在不同进程里跑出不同结果），这里按编号重排。
+  std::sort(keyFrames.begin(), keyFrames.end(),
+            [](const KeyFrame* lhs, const KeyFrame* rhs) { return lhs->id() < rhs->id(); });
   return keyFrames;
 }
 

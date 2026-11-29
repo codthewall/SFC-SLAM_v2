@@ -404,6 +404,13 @@ FrameSource ──► Frame(RGB + Depth)
 - **产出**：`src/tracking/tracker` 状态机扩展 + 单测。
 - **验收标准**：
   - 连续丢帧进入 LOST；不崩溃、不产生脏地图；接口可调用且返回「未实现」。
+- **实施记录**：
+  - **状态机没有塞进 `Tracker`，而是新开 `TrackingSession`**（`src/tracking/tracking_session.h/.cpp`）。`Tracker` 是无状态的纯求解器——同一次输入跑两遍必须给出同一位姿（`TrackingIsRepeatable` 钉住这条）。把「连续失败几帧」这类跨帧计数放进去，`Tracker` 就变成有状态对象，两次调用结果不再可比，也无法在测试里单独构造「第 2 帧失败」的场景。改动落在 `tracker` 目标之外，但同属 tracking 模块，回退点仍对应本步骤。
+  - **LOST 期间直接短路，不调 `Tracker::track`**。旧参考帧与当前视野已经对不上，硬解会产出「PnP 成功、内点数达标、位姿完全错」的结果——比明确失败危险得多，那条位姿一旦进地图就再也纠不回来。`LostShortCircuitsBeforeTrackerValidation` 传 `camera = nullptr` 断言返回的是 `kLost` 而不是 `kInvalidInput`，确保短路发生在校验之前。
+  - **只有迁移那一帧打 `error`，其后的失败打 `warn`**。丢失后每帧都刷 `error` 会把日志淹没，恰好埋掉「什么时候丢的」这个唯一有用的信息。`FailureCounterSaturatesInLost` 顺带断言计数停在阈值上而非无限累加，否则日志里的「连续失败 N 次」会失去意义。
+  - **`enterLost` 是瞬时事件，不是状态**。它只在越过阈值的那一帧为 `true`，后续帧为 `false`。上层用它决定「要不要建新关键帧/清空参考帧」，用 `state()` 决定「这一帧该不该跟」——两件事分开，不必让调用方自己比较前后状态。
+  - **`relocalize()` 明说未实现，且不改状态**。占位接口返回 `kRelocalizationUnavailable` 而非 `false`/空位姿：后者会让调用方以为「试过但失败了」，前者才能表达「这条路还没通」。调用它也不恢复状态，避免「调用过就当已恢复」的误判。
+  - **失败路径不碰地图**。跟踪与状态机全程只读地图（`LostLeavesMapUntouched` 断言 `revision()`/关键帧数/地图点数均不变）。地图只有 `Map` 一个写入口，这条约束在 P5 就已成立，这里补测把它固化下来。
 - **回退点**：`tag p6.4-lost`。
 
 ---
