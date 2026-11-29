@@ -26,6 +26,7 @@
 #include "io/settings.h"
 #include "map/map.h"
 #include "mapping/local_mapper.h"
+#include "mapping/loop_detector.h"
 #include "optimization/optimizer.h"
 #include "system/module_configs.h"
 #include "system/stage_timings.h"
@@ -62,6 +63,8 @@ struct System::Impl {
   tracking::MotionModel motionModel;
   tracking::KeyFrameDecider decider;
   mapping::LocalMapper localMapper;
+  /// 闭环检测器：插帧时索引，建图收尾时检索。
+  mapping::LoopDetector loopDetector;
   tracking::TrackingSession session;
   std::vector<TrajectoryEntry> trajectory;
   map::KeyFrame* currentKeyFrame = nullptr;
@@ -86,8 +89,10 @@ struct System::Impl {
   /// 插入关键帧并立刻跑一次局部建图。
   bool insertKeyFrame(const io::Frame& frame, const features::Features& features,
                       const utils::Mat4& pose);
-  /// 融合 → 三角化 → 局部 BA → 剔除。顺序不可交换。
+  /// 融合 → 三角化 → 局部 BA → 剔除 → 闭环。前四步顺序不可交换。
   void runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame* seedFrame);
+  /// 闭环：索引描述子、检索并校验约束、位姿图求解、回写地图。
+  void runLoopClosure(const map::KeyFrame& keyFrame);
 };
 
 }  // namespace sfc_slam::system

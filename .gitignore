@@ -48,3 +48,6 @@ docs/HANDOFF.md
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# g2o 运行期 dump（solve 时写出的稀疏矩阵），不是源码
+/debug.txt

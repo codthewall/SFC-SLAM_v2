@@ -12,6 +12,9 @@
 
 namespace sfc_slam::system {
 
+/// 把优化器段投影成 OptimizerConfig；位姿图与局部后端共用同一份参数。
+[[nodiscard]] optimization::OptimizerConfig makeOptimizerConfig(const io::Settings& settings);
+
 namespace {
 
 /// 首帧初始化的最少地图点数（与 ORB 特征数、TUM 深度有效率相容）。
@@ -48,6 +51,19 @@ constexpr double kLocalFuseDepthMismatchMeters = 0.05;
 /// 想再试这条路线，必须先把「1/n 平均带偏」换成带先验的联合估计（例如 BA 里的深度
 /// 先验边），而不是在点位置上打平均。
 constexpr bool kFoldMeasuredDepthIntoPointPosition = false;
+
+/// 闭环检测的默认参数。数值集中在配置层，不在检测器里藏魔法数。
+///
+/// 保守取向：minInliers 与 minInlierRatio 都比跟踪的门槛高，因为一次误闭环
+/// 会把整张地图拧向错误方向，而漏检只是继续漂移（还能靠下一帧再试）。
+constexpr std::size_t kLoopMinInliers = 15;
+constexpr double kLoopMinInlierRatio = 0.20;
+constexpr std::size_t kLoopMinCorrespondences = 15;
+constexpr std::uint64_t kLoopMinKeyFrameGap = 15;
+constexpr double kLoopRatioTest = 0.90;
+constexpr int kLoopMaxHammingDistance = 80;
+constexpr double kLoopCandidateRadiusMeters = 1.0;
+constexpr double kLoopMinDriftMeters = 0.03;
 
 io::TumRgbdSourceConfig makeSourceConfig(const io::Settings& settings) {
   io::TumRgbdSourceConfig config;
@@ -121,6 +137,19 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
       std::max(kMinimumRedundantObservations, cullingMinObservations + 1);
 }
 
+/// 闭环侧的配置（检测门槛 + 位姿图求解参数）。
+void fillLoopClosureConfigs(ModuleConfigs& configs, const io::Settings& settings) {
+  configs.loopDetector.maxHammingDistance = kLoopMaxHammingDistance;
+  configs.loopDetector.ratioTest = kLoopRatioTest;
+  configs.loopDetector.maxCandidateDistanceMeters = kLoopCandidateRadiusMeters;
+  configs.loopDetector.minDriftMeters = kLoopMinDriftMeters;
+  configs.loopDetector.minInliers = kLoopMinInliers;
+  configs.loopDetector.minInlierRatio = kLoopMinInlierRatio;
+  configs.loopDetector.minCorrespondences = kLoopMinCorrespondences;
+  configs.loopDetector.minKeyFrameGap = kLoopMinKeyFrameGap;
+  configs.poseGraph = makeOptimizerConfig(settings);
+}
+
 }  // namespace
 
 ModuleConfigs makeModuleConfigs(const io::Settings& settings) {
@@ -128,6 +157,7 @@ ModuleConfigs makeModuleConfigs(const io::Settings& settings) {
   configs.intrinsics = settings.camera.intrinsics;
   fillTrackingConfigs(configs, settings);
   fillMappingConfigs(configs, settings);
+  fillLoopClosureConfigs(configs, settings);
   configs.source = makeSourceConfig(settings);
   return configs;
 }
@@ -157,18 +187,22 @@ std::shared_ptr<const features::FeatureExtractor> makeExtractor(
   return std::make_shared<features::OrbExtractor>(camera, config);
 }
 
+optimization::OptimizerConfig makeOptimizerConfig(const io::Settings& settings) {
+  optimization::OptimizerConfig config;
+  config.maxIterations = settings.optimization.maxIterations;
+  config.convergenceThreshold = settings.optimization.convergenceThreshold;
+  config.lambdaInitial = settings.optimization.lambdaInitial;
+  config.verbose = settings.optimization.verbose;
+  return config;
+}
+
 std::shared_ptr<const optimization::Optimizer> makeOptimizer(
     const std::shared_ptr<const optimization::Optimizer>& injected,
     const io::Settings& settings) {
   if (injected != nullptr) {
     return injected;
   }
-  optimization::OptimizerConfig config;
-  config.maxIterations = settings.optimization.maxIterations;
-  config.convergenceThreshold = settings.optimization.convergenceThreshold;
-  config.lambdaInitial = settings.optimization.lambdaInitial;
-  config.verbose = settings.optimization.verbose;
-  return std::make_shared<optimization::G2oOptimizer>(config);
+  return std::make_shared<optimization::G2oOptimizer>(makeOptimizerConfig(settings));
 }
 
 }  // namespace sfc_slam::system

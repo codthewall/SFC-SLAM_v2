@@ -124,6 +124,7 @@ add_library(sfc_optimization
   src/optimization/optimizer.cpp
   src/optimization/reprojection_edge.cpp
   src/optimization/g2o_optimizer.cpp
+  src/optimization/pose_graph.cpp
 )
 target_link_libraries(sfc_optimization PUBLIC
   sfc_common
@@ -176,6 +177,8 @@ add_library(sfc_mapping
   src/mapping/local_fuse.cpp
   src/mapping/local_match.cpp
   src/mapping/local_mapper.cpp
+  src/mapping/loop_closure.cpp
+  src/mapping/loop_detector.cpp
   src/mapping/triangulation.cpp
 )
 target_link_libraries(sfc_mapping PUBLIC
@@ -187,6 +190,8 @@ target_link_libraries(sfc_mapping PUBLIC
   sfc_optimization
   Eigen3::Eigen
   opencv_core
+  # 闭环校验在 mapping 内部直接调 cv::solvePnPRansac（原因见 loop_detector.h）
+  opencv_calib3d
   spdlog::spdlog
 )
 
@@ -274,6 +279,7 @@ sfc_add_test(optimization
   test/test_reprojection_edge.cpp
   test/test_optimizer.cpp
   test/test_optimizer_ba.cpp
+  test/test_optimization_pose_graph.cpp
 )
 # system：P8.1 的集成测试。按「主线 / 轨迹 / 接线 / 配置」拆四个源文件：
 # 主干看建图跑不跑通，轨迹看关掉时写了什么，接线看待替换性，配置看构造期报错。
@@ -303,6 +309,8 @@ sfc_add_test(mapping
   test/test_local_ba.cpp
   test/test_local_culling_decisions.cpp
   test/test_local_culling.cpp
+  test/test_mapping_loop_detector.cpp
+  test/test_mapping_loop_closure.cpp
 )
 
 # tracking 目前只有初始化；P6.2 起 tracker / motion_model 的测试一起归到这个目标。

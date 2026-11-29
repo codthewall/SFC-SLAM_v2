@@ -33,6 +33,7 @@ struct StageTimings {
   double triangulateMillis = 0.0;  ///< 深度直建 / 三角化新点
   double baMillis = 0.0;           ///< 局部 BA
   double cullMillis = 0.0;         ///< 局部剔除
+  double loopMillis = 0.0;         ///< 闭环检测 + 位姿图 + 地图回写
   std::size_t frames = 0;          ///< 进入流水线的帧数
   std::size_t keyFrames = 0;       ///< 触发局部建图的关键帧数
 

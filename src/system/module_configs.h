@@ -27,6 +27,7 @@
 #include "mapping/local_culling.h"
 #include "mapping/local_fuse.h"
 #include "mapping/local_mapper.h"
+#include "mapping/loop_detector.h"
 #include "optimization/optimizer.h"
 #include "tracking/initializer.h"
 #include "tracking/keyframe_decision.h"
@@ -58,6 +59,20 @@ struct ModuleConfigs {
   mapping::LocalBaConfig localBa;
   /// 剔除参数。
   mapping::LocalCullingConfig culling;
+  /// 闭环检测参数。
+  mapping::LoopDetectorConfig loopDetector;
+  /// 是否启用闭环回写。
+  ///
+  /// 默认关：633 帧全量实测（R-028 口径）——开启后 21 次回写把 ATE RMSE 从
+  /// 0.104906 m 压到 0.103402 m（−1.4%），却把 RPE 平移 RMSE 从 0.014237 m
+  /// 顶到 0.019601 m（+37.7%）。原因是位姿图把整图（97 帧 / 5.2 万点）按单一
+  /// 闭环边重排，而地图点只能按「参考帧」的增量搬一次；重排后的地图与后续帧的
+  /// 跟踪不再自洽，逐帧抖动被放大，而抖动按随机游走累积回 ATE，净收益为负。
+  /// 修好它需要「回写后重新三角化 / 局部 BA」，见 docs/aegis/plans 里
+  /// 2026-11-30 复分析计划的 P6。闭环代码与测试全部保留，改回 true 即可复现上表。
+  bool loopClosureEnabled = false;
+  /// 位姿图求解参数（复用优化器段的迭代/收敛/阻尼）。
+  optimization::OptimizerConfig poseGraph;
   /// 数据源参数。
   io::TumRgbdSourceConfig source;
 };
@@ -77,6 +92,13 @@ struct ModuleConfigs {
 [[nodiscard]] std::shared_ptr<const features::FeatureExtractor> makeExtractor(
     const std::shared_ptr<const features::FeatureExtractor>& injected,
     const camera::Camera& camera, const features::OrbExtractorConfig& config);
+
+/**
+ * @brief 把 `settings.optimization` 投影成优化器/位姿图共用的求解参数。
+ * @param settings 全量配置（只读取 `optimization` 段）。
+ * @return 迭代次数、收敛阈值、初始阻尼与 Huber 阈值（像素单位）。
+ */
+[[nodiscard]] optimization::OptimizerConfig makeOptimizerConfig(const io::Settings& settings);
 
 /**
  * @brief 取注入的优化后端，未注入则创建 g2o LM 后端。

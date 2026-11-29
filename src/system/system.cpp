@@ -61,6 +61,7 @@ System::Impl::Impl(io::Settings settingsIn, SystemDependencies dependencies)
       motionModel(configs.motionModel),
       decider(configs.keyFrameDecision),
       localMapper(configs.localMapper),
+      loopDetector(configs.loopDetector),
       session(tracking::Tracker(configs.tracker, optimizer), configs.session) {}
 
 System::System(std::string settingsPath) {

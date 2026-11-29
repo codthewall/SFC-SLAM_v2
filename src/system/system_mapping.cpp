@@ -19,6 +19,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include <cstdint>
+#include <optional>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -28,6 +31,8 @@
 #include "mapping/local_culling.h"
 #include "mapping/local_fuse.h"
 #include "mapping/local_mapper.h"
+#include "mapping/loop_closure.h"
+#include "optimization/pose_graph.h"
 #include "optimization/optimizer.h"
 #include "system/system.h"
 #include "system/stage_timings.h"
@@ -35,6 +40,11 @@
 #include "utils/se3.h"
 
 namespace sfc_slam::system {
+
+namespace {
+/// 闭环边在单位信息矩阵上的权重：闭环是独立测量，比递推的里程计边更可信。
+constexpr double kLoopEdgeWeight = 4.0;
+}  // namespace
 
 bool System::Impl::insertKeyFrame(const io::Frame& frame, const features::Features& features,
                                   const utils::Mat4& pose) {
@@ -86,6 +96,7 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
     return;
   }
   const mapping::CullingSummary& summary = std::get<mapping::CullingSummary>(culled);
+  runLoopClosure(keyFrame);
   spdlog::debug("System: 关键帧 {} 局部建图完成，融合 {} 观测，新增点 {}（深度直建 {}），"
                 "摘点 {}，摘帧 {}",
                 keyFrame.id(), fused.addedObservations, triangulated.created.size(),
@@ -93,4 +104,67 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
                 summary.removedKeyFrameIds.size());
 }
 
+
+void System::Impl::runLoopClosure(const map::KeyFrame& keyFrame) {
+  // 索引与检索分开：索引必须在每一帧关键帧上做，否则候选池永远是空的；
+  // 检索与求解只在本帧真的认回旧地图时才跑。
+  if (!configs.loopClosureEnabled) {
+    return;
+  }
+  const ScopedStageTimer stage(timings.loopMillis);
+  const std::optional<mapping::LoopConstraint> constraint = loopDetector.detect(map, keyFrame);
+  if (!constraint.has_value()) {
+    return;
+  }
+
+  const std::vector<const map::KeyFrame*> keyFrames = map.keyFrames();
+  if (keyFrames.size() < 3) {
+    return;
+  }
+  std::vector<std::uint64_t> ids;
+  std::vector<utils::Mat4> poses;
+  std::unordered_map<std::uint64_t, std::size_t> indexOfId;
+  ids.reserve(keyFrames.size());
+  poses.reserve(keyFrames.size());
+  for (std::size_t index = 0; index < keyFrames.size(); ++index) {
+    ids.push_back(keyFrames[index]->id());
+    poses.push_back(keyFrames[index]->pose());
+    indexOfId.emplace(keyFrames[index]->id(), index);
+  }
+
+  const auto candidatePosition = indexOfId.find(constraint->candidateId);
+  const auto currentPosition = indexOfId.find(constraint->currentId);
+  if (candidatePosition == indexOfId.end() || currentPosition == indexOfId.end()) {
+    spdlog::warn("System: 闭环约束引用了已剔除的关键帧（{} -> {}），本轮放弃",
+                 constraint->candidateId, constraint->currentId);
+    return;
+  }
+
+  // 里程计边取当前估计的相对位姿，闭环边取 PnP 量测；闭环边权重更高。
+  std::vector<optimization::PoseGraphEdge> edges;
+  edges.reserve(poses.size());
+  for (std::size_t index = 1; index < poses.size(); ++index) {
+    edges.push_back(optimization::PoseGraphEdge{index - 1, index,
+                                                utils::se3Relative(poses[index - 1], poses[index]),
+                                                1.0});
+  }
+  edges.push_back(optimization::PoseGraphEdge{candidatePosition->second, currentPosition->second,
+                                              constraint->candidateToCurrent, kLoopEdgeWeight});
+
+  const optimization::PoseGraphOutcome outcome =
+      optimization::optimizePoseGraph(poses, edges, 0, configs.poseGraph);
+  if (const auto* error = std::get_if<optimization::OptimizationError>(&outcome)) {
+    spdlog::warn("System: 位姿图求解失败，保留原地图：{}", error->describe());
+    return;
+  }
+  const optimization::PoseGraphResult& solved = std::get<optimization::PoseGraphResult>(outcome);
+  const mapping::LoopCorrectionSummary correction =
+      mapping::applyLoopCorrection(map, ids, solved.poses);
+  spdlog::info("System: 闭环 {} -> {} 已回写，移动 {} 关键帧 / {} 地图点，最大修正 {:.3f} m "
+               "({:.2f}°)，chi2 {:.2f} -> {:.2f}",
+               constraint->candidateId, constraint->currentId, correction.movedKeyFrames,
+               correction.movedMapPoints, correction.maxTranslationShift,
+               correction.maxRotationShiftRadians * 180.0 / 3.141592653589793, solved.initialChi2,
+               solved.finalChi2);
+}
 }  // namespace sfc_slam::system
