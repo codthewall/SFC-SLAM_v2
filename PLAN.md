@@ -140,8 +140,18 @@ FrameSource ──► Frame(RGB + Depth)
 - **目标**：`Camera` 抽象 + `PinholeRgbdCamera` 实现（TUM 标准：fx fy cx cy k1 k2 p1 p2 k3 + depthScale）。
 - **产出**：`src/camera/camera.h`、`src/camera/pinhole_rgbd_camera.h/.cpp` + 单测。
 - **验收标准**：
-  - 投影→反投影往返误差 < 1e-6；畸变/去畸变对拍（合成点已知真值）。
+  - 投影→反投影往返误差 < 1e-6（有效域内）；畸变/去畸变对拍。
   - 用 TUM 样例内参构造相机，一个已知 3D 点投影到图像坐标与手算一致。
+  - 畸变有效域之外的像素必须返回空值，不得返回 NaN 或带残差的近似坐标。
+- **实施记录**：
+  - 反解畸变用**牛顿法 + 解析 2×2 雅可比**，不用定点迭代。TUM freiburg1 的
+    k2 = -0.9531 让定点迭代的微分增益 1 + 3k1r² + 5k2r⁴ 在 r ≈ 0.5 处趋近 0，
+    图像外围发散；牛顿法在有效域内二次收敛，最坏往返误差 < 1e-6。
+  - 该镜头径向映射在 r ≈ 0.740 折返，r_d 上界 0.6348（距主点约 328px）。
+    图像四角 r_d ≈ 0.79 已超出上界，无唯一解 —— 归为模型定义域边界，
+    由 `unproject` 返回 `std::nullopt`。帧处理阶段应丢弃这类角点。
+  - 这条边界已用 `ValidDomainBoundaryMatchesClosedFormFoldBack` 与
+    `CornersFallOutsideDistortionValidDomain` 两个用例固定成可回归的数字。
 - **回退点**：`tag p1.2-camera`。
 
 ---

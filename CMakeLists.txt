@@ -62,6 +62,12 @@ add_library(sfc_camera
 )
 target_link_libraries(sfc_camera PUBLIC sfc_common sfc_utils Eigen3::Eigen)
 
+# features：特征提取（抽象接口 + OpenCV ORB 实现）
+add_library(sfc_features
+  src/features/orb_extractor.cpp
+)
+target_link_libraries(sfc_features PUBLIC sfc_common sfc_camera opencv_core opencv_features2d opencv_imgproc)
+
 # system：系统编排入口（P0 占位，P8 接入真实模块）
 add_library(sfc_system
   src/system/system.cpp
@@ -95,4 +101,5 @@ endfunction()
 # utils 按子主题拆成 so3/se3 两个测试文件，归入同一个 test_utils 目标
 sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
 sfc_add_test(camera test/test_camera.cpp)
+sfc_add_test(features test/test_features.cpp)
 sfc_add_test(system test/test_system.cpp)
