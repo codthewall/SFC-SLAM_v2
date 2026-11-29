@@ -38,6 +38,8 @@ find_package(Eigen3 CONFIG REQUIRED)
 find_package(OpenCV CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+# fmt 单独查找：settings 模块要拼错误文本，不必为了一个 format 就拉进整个 spdlog 头
+find_package(fmt CONFIG REQUIRED)
 find_package(g2o CONFIG QUIET)
 
 if(NOT g2o_FOUND)
@@ -77,6 +79,20 @@ target_link_libraries(sfc_features PUBLIC
   opencv_calib3d
 )
 
+# io：配置读取、数据源（P3.1 先只放 settings）
+# 依赖 camera / features 是因为 Settings 直接持有它们的 Config 值对象——配置层
+# 必须认识下游模块的参数结构，否则调用方还得自己搬一遍字段。
+add_library(sfc_io
+  src/io/settings.cpp
+)
+target_link_libraries(sfc_io PUBLIC
+  sfc_common
+  sfc_camera
+  sfc_features
+  yaml-cpp::yaml-cpp
+  fmt::fmt
+)
+
 # system：系统编排入口（P0 占位，P8 接入真实模块）
 add_library(sfc_system
   src/system/system.cpp
@@ -111,4 +127,9 @@ endfunction()
 sfc_add_test(utils test/test_so3.cpp test/test_se3.cpp)
 sfc_add_test(camera test/test_camera.cpp)
 sfc_add_test(features test/test_features.cpp test/test_feature_matcher.cpp)
+sfc_add_test(io test/test_settings.cpp)
 sfc_add_test(system test/test_system.cpp)
+
+# test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是
+# 相对路径，否则 ctest 在不同工作目录下启动就会找不到文件。
+target_compile_definitions(test_io PRIVATE SFC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

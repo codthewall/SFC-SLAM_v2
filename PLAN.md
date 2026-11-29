@@ -211,12 +211,20 @@ FrameSource ──► Frame(RGB + Depth)
 ### P3 — 配置与数据输入
 
 #### 步骤 3.1：配置加载
-- **目标**：`Settings` 单例，用 yaml-cpp 读相机内参/畸变、ORB 参数、关键帧阈值、LM 迭代次数。
+- **目标**：`Settings` 值对象，用 yaml-cpp 读相机内参/畸变、ORB 参数、关键帧阈值、LM 迭代次数。
 - **产出**：`src/io/settings.h/.cpp`、`config/tum_rgbd.yaml` + 单测。
 - **验收标准**：
   - 解析样例 YAML 无报错，字段与定义一致；缺失字段给出明确错误。
   - 非法值（负焦距、depthScale=0）报错并拒绝启动。
+  - 多处同时非法时一次返回全部错误，不逐条试错。
 - **回退点**：`tag p3.1-settings`。
+
+> **实施记录**
+> - **偏离原计划：不做单例。** 原稿写的是 `Settings` 单例，落地改成值对象 + 参数传递。理由是单例让每个模块都隐式依赖全局状态，测试无法并行、也无法为不同用例配不同参数；而配置本来就该是「构造时传进去的东西」。字段全部必填（缺即报错），避免换了数据集却悄悄沿用旧默认值。
+> - **不抛异常，用 `SettingsResult = std::variant<Settings, SettingsErrors>`。** 配置错误往往是好几条（换数据集少写几个字段），一次报全比逐条试错快；这也符合 R-020「返回带原因的错误，而不是裸 bool」。
+> - **`checkIntAtLeast` 与 `checkDoubleAtLeast` 刻意拆成两个名字、不做重载。** 做成重载时 `checkAtLeast(field, 1e-9)` 会被隐式转成 `int 0`，负值就静默放过了。
+> - `test_settings.cpp` 用 `TempYaml` 落真实临时文件再加载，而不是直接测内存解析：`loadSettings` 的对外契约就是「从路径读」，绕过文件入口会漏掉文件不存在、无权限这些分支。
+> - 该测试要读仓库里那份 `config/tum_rgbd.yaml`，通过 `SFC_SOURCE_DIR` 编译定义注入源码目录绝对路径，避免 ctest 在不同工作目录启动时找不到文件。
 
 #### 步骤 3.2：TUM RGB-D 数据集读取器
 - **目标**：`FrameSource` 抽象 + `TumRgbdSource` 实现（读 `rgb.txt`/`depth.txt` 时间戳关联，读图 + 时间戳对齐）。

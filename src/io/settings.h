@@ -1,0 +1,189 @@
+#pragma once
+
+/**
+ * @file settings.h
+ * @brief 从 YAML 读取系统全部配置，并做一次性的字段级校验。
+ *
+ * 设计取舍：
+ * - 用**值对象**而不是 ORB-SLAM3 的 Settings 单例。单例让每个模块都隐式依赖
+ *   全局状态，测试无法并行、也无法为不同用例配不同参数；这里把配置当参数往下传。
+ * - 用 `SettingsResult = std::variant<Settings, SettingsErrors>` 而不是抛异常：
+ *   配置错误是**可枚举的多条**问题，一次报全比逐条修快（R-020 要求返回带原因的
+ *   错误，而不是裸 bool）。
+ * - 字段一律必填。缺字段即报错，避免换了数据集却悄悄沿用上一份默认值。
+ */
+
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "camera/camera.h"
+#include "features/feature_matcher.h"
+#include "features/orb_extractor.h"
+
+namespace sfc_slam::io {
+
+/**
+ * @brief 配置错误分类。
+ */
+enum class SettingsErrorCode {
+  /// 配置文件不存在或无法打开。
+  kFileNotFound,
+  /// YAML 语法错误。
+  kParseError,
+  /// 必填字段缺失。
+  kMissingField,
+  /// 字段类型或取值非法（越界、负焦距等）。
+  kInvalidValue,
+  /// 枚举型字段取到未支持的值（如相机类型、数据源类型、日志等级）。
+  kUnsupportedValue,
+};
+
+/**
+ * @brief 一条配置错误。
+ */
+struct SettingsError {
+  /// 错误分类。
+  SettingsErrorCode code = SettingsErrorCode::kParseError;
+  /// 出错字段的点分路径，如 "Camera.fx"；文件级错误为空。
+  std::string field;
+  /// 人类可读的原因说明，含实际读到的值。
+  std::string message;
+
+  /**
+   * @brief 拼成一行日志文本，格式：`[字段] 原因`。
+   */
+  [[nodiscard]] std::string describe() const;
+};
+
+/// 一次加载产生的全部错误。
+using SettingsErrors = std::vector<SettingsError>;
+
+/**
+ * @brief 相机段配置。
+ */
+struct CameraSettings {
+  /// 相机模型类型，首版只支持 `PinholeRGBD`。
+  std::string type = "PinholeRGBD";
+  /// 内参与畸变系数。
+  camera::CameraIntrinsics intrinsics;
+  /// 深度原始值到米制的换算系数（TUM 为 5000）。
+  double depthScale = 0.0;
+  /// 深度有效下限（米）。
+  double depthMin = 0.0;
+  /// 深度有效上限（米）。
+  double depthMax = 0.0;
+  /// 相机帧率（Hz），用于离线播放节流。
+  double fps = 0.0;
+};
+
+/**
+ * @brief 跟踪段配置。
+ */
+struct TrackingSettings {
+  /// 恒速运动模型使用的历史帧数。
+  int motionModelWindow = 2;
+  /// PnP 重投影误差上限（像素）。
+  double pnpReprojectionError = 4.0;
+  /// PnP RANSAC 最大迭代次数。
+  int pnpIterations = 200;
+  /// PnP RANSAC 置信度。
+  double pnpConfidence = 0.99;
+  /// 判定跟踪成功所需的最少内点数。
+  int minInliers = 30;
+  /// 插入关键帧的最小间隔帧数。
+  int minFramesBetweenKeyFrames = 20;
+  /// 跟踪同一批地图点的比例低于该值时才插入关键帧。
+  double keyFrameMinTrackedRatio = 0.9;
+  /// 内点比例下限。
+  double keyFrameMinInlierRatio = 0.25;
+};
+
+/**
+ * @brief 局部建图段配置。
+ */
+struct LocalMappingSettings {
+  /// 三角化所需的最小视差（度）。
+  double minParallaxDeg = 1.0;
+  /// 三角化后重投影误差上限（像素）。
+  double maxReprojectionError = 4.0;
+  /// 地图点被判为劣质的最小观测次数。
+  int minObservations = 2;
+  /// 冗余关键帧判定的观测比例阈值。
+  double redundantKeyFrameRatio = 0.9;
+};
+
+/**
+ * @brief 优化后端段配置。
+ */
+struct OptimizationSettings {
+  /// LM 最大迭代次数。
+  int maxIterations = 20;
+  /// 收敛判据：迭代间误差相对下降小于该值即认为收敛。
+  double convergenceThreshold = 0.001;
+  /// LM 阻尼初值。
+  double lambdaInitial = 1e-5;
+  /// 是否输出优化器详细日志。
+  bool verbose = false;
+};
+
+/**
+ * @brief 输入数据源段配置。
+ */
+struct DataSourceSettings {
+  /// 数据源类型，首版只支持 `TUM_RGBD`。
+  std::string type = "TUM_RGBD";
+  /// 数据集根目录。
+  std::string datasetPath;
+  /// 时间戳关联文件路径，空表示自动配对。
+  std::string associationsFile;
+  /// 是否按相机帧率节流。
+  bool throttle = false;
+};
+
+/**
+ * @brief 输出段配置。
+ */
+struct OutputSettings {
+  /// 轨迹输出文件路径。
+  std::string trajectoryPath = "results/trajectory.txt";
+  /// 日志目录。
+  std::string logPath = "results/logs";
+  /// 日志等级字符串：trace / debug / info / warn / error。
+  std::string logLevel = "info";
+};
+
+/**
+ * @brief 全量系统配置。
+ */
+struct Settings {
+  CameraSettings camera;
+  features::OrbExtractorConfig orbExtractor;
+  features::FeatureMatcherConfig featureMatcher;
+  TrackingSettings tracking;
+  LocalMappingSettings localMapping;
+  OptimizationSettings optimization;
+  DataSourceSettings dataSource;
+  OutputSettings output;
+};
+
+/// 加载结果：成功为 Settings，失败为一次性收集的全部错误。
+using SettingsResult = std::variant<Settings, SettingsErrors>;
+
+/**
+ * @brief 从 YAML 文件加载配置。
+ *
+ * 不抛异常：所有问题（文件缺失、语法错误、缺字段、取值非法）都以
+ * SettingsErrors 返回，调用方可一次性打印全部问题。
+ *
+ * @param path YAML 文件路径。
+ * @return 成功的 Settings，或按字段路径排序的错误列表。
+ */
+[[nodiscard]] SettingsResult loadSettings(const std::string& path);
+
+/**
+ * @brief 把错误列表格式化成多行文本，便于日志输出。
+ */
+[[nodiscard]] std::string describeErrors(const SettingsErrors& errors);
+
+}  // namespace sfc_slam::io
