@@ -290,33 +290,6 @@ class Tracker {
                                    const utils::Mat4& initialPose) const;
 
  private:
-  /// 投影 + 匹配阶段的结果。
-  struct MatchingResult {
-    std::vector<TrackedCorrespondence> correspondences;
-    std::size_t candidateCount = 0;
-    std::size_t referenceVisibleCount = 0;
-    std::size_t skippedProjection = 0;
-    std::size_t skippedMatch = 0;
-    std::size_t rejectedByRatio = 0;
-    std::size_t droppedConflict = 0;
-    std::size_t rejectedByDepth = 0;
-  };
-  /**
-   * @brief 把候选地图点投影到当前帧，并在投影邻域内做描述子匹配。
-   *
-   * 候选点由 `tracking/local_map.h` 给出（参考帧 + 共视邻居，去重）。
-   * PnP 求解本身在 `tracking/pnp_solver.h` 里，与这里分开：一个是「谁和谁配对」，
-   * 一个是「给定配对解位姿」，分开后两边的失败原因不会互相掩盖。
-   *
-   * @param input 当前帧输入。
-   * @param reference 参考关键帧。
-   * @param camera 相机模型。
-   */
-  [[nodiscard]] MatchingResult collectCorrespondences(const TrackInput& input,
-                                                      const map::KeyFrame& reference,
-                                                      const camera::Camera& camera,
-                                                      const utils::Mat4& initialPose) const;
-
   TrackerConfig mConfig;
   std::shared_ptr<const optimization::Optimizer> mOptimizer;
 };

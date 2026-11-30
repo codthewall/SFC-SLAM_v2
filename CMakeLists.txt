@@ -147,6 +147,7 @@ add_library(sfc_tracking
   src/tracking/initializer.cpp
   src/tracking/keyframe_decision.cpp
   src/tracking/local_map.cpp
+  src/tracking/matching.cpp
   src/tracking/motion_model.cpp
   src/tracking/pnp_solver.cpp
   src/tracking/projection_match.cpp
@@ -342,6 +343,7 @@ sfc_add_test(tracking
   test/test_tracker.cpp
   test/test_tracker_errors.cpp
   test/test_tracking_session.cpp
+  test/test_tracking_session_relocalization.cpp
   test/test_relocalizer.cpp
   test/test_keyframe_decision_parallax.cpp
   test/test_tracking_pyramid.cpp
