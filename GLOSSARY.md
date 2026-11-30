@@ -60,6 +60,30 @@ _Avoid_: Perspective-n-Point
 跟踪丢失后，用当前帧特征在已有地图中重新估计位姿、恢复跟踪。
 _Avoid_: 重定位、reloc
 
+**Relocalization Ambiguity**:
+重定位在多个关键帧上都解得通、且内点数接近（次优不优于最优的固定倍数）时的判定：此时不认回。认错一次会把地图污染成两条互相矛盾的位置，比继续丢失更贵。
+_Avoid_: 相似度不足、多解
+
+**Visible Reference Points**:
+当前帧里，参考关键帧自己贡献的地图点中投影落在图像内、且描述子行号合法的数量。它是「跟踪比例」的分母：分母只能用本帧真的看得见的东西，用关键帧的观测总数会让比值恒定偏低。
+_Avoid_: 参考点数、reference count
+
+**Parallax Gate**:
+关键帧插入判定中的一道闸门：当前帧与参考关键帧的中位视差低于阈值时不插帧——纯旋转插进来的关键帧三角化不出新点，只会让地图膨胀。强制间隔与紧急补帧不受它约束。
+_Avoid_: 视差校验、baseline gate
+
+**Median Parallax**:
+本帧每条对应点在「参考相机中心」与「当前相机中心」两条视线间的夹角，取中位数。用中位数是为了让远处点和错配点都不把整体拉偏。
+_Avoid_: 基线角、parallax angle
+
+**Relaxed FAST Threshold**:
+正常提取的特征数塌到一半以下时，下一帧改用更低的 FAST 阈值再提一次。只降主阈值（OpenCV ORB 没有 iniThFAST/minThFAST 的双阈值回溯），恢复后自动回到正常阈值。
+_Avoid_: 降级提取、低阈值、adaptive ORB
+
+**Pyramid Match**:
+先用更大半径、只在高层的特征里找候选（粗匹配），细匹配为空时再回落到它。高层特征抗模糊但位置精度差，因此**细匹配优先**：按描述子距离择优会让位姿变糙（实测全量 ATE 0.0625 → 0.078）。
+_Avoid_: 多尺度匹配、coarse-to-fine
+
 ### 优化
 
 **Bundle Adjustment (BA)**:
