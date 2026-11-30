@@ -433,6 +433,8 @@ OptimizationSettings readOptimization(Reader& reader) {
       reader.require<double>(section, prefix, "depthSigmaMeters", optimization.depthSigmaMeters);
   optimization.depthHuberMeters =
       reader.require<double>(section, prefix, "depthHuberMeters", optimization.depthHuberMeters);
+  optimization.depthOutlierMeters = reader.optional<double>(
+      section, prefix, "depthOutlierMeters", optimization.depthOutlierMeters);
 
   checkIntAtLeast(reader, prefix + ".maxIterations", optimization.maxIterations, 1);
   checkDoubleAtLeast(reader, prefix + ".convergenceThreshold", optimization.convergenceThreshold,
@@ -440,6 +442,7 @@ OptimizationSettings readOptimization(Reader& reader) {
   checkDoubleAtLeast(reader, prefix + ".lambdaInitial", optimization.lambdaInitial, 1e-15);
   checkDoubleAtLeast(reader, prefix + ".depthSigmaMeters", optimization.depthSigmaMeters, 0.0);
   checkDoubleAtLeast(reader, prefix + ".depthHuberMeters", optimization.depthHuberMeters, 0.0);
+  checkDoubleAtLeast(reader, prefix + ".depthOutlierMeters", optimization.depthOutlierMeters, 0.0);
 
 
   optimization.gravityPriorEnabled =

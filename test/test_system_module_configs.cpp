@@ -49,6 +49,21 @@ CullingHandles buildSingleViewMap(map::Map& map, const TimelineRig& rig) {
   return buildCullingMap(map, rig, plan);
 }
 
+TEST(SystemModuleConfigs, DepthOutlierGateReachesEveryOptimizer) {
+  // 硬门走的是 Optimization 段，但真正消费它的是优化器：位姿图与全局 BA 共用
+  // makeOptimizerConfig，漏映射会让 YAML 里的调参静默失效（"怎么调都不动"）。
+  io::Settings settings = pipelineSettings();
+  settings.optimization.depthOutlierMeters = 0.0;
+  const ModuleConfigs disabled = makeModuleConfigs(settings);
+  EXPECT_DOUBLE_EQ(disabled.poseGraph.depthOutlierMeters, 0.0);
+  EXPECT_DOUBLE_EQ(disabled.globalBa.solver.depthOutlierMeters, 0.0);
+
+  settings.optimization.depthOutlierMeters = 0.45;
+  const ModuleConfigs enabled = makeModuleConfigs(settings);
+  EXPECT_DOUBLE_EQ(enabled.poseGraph.depthOutlierMeters, 0.45);
+  EXPECT_DOUBLE_EQ(enabled.globalBa.solver.depthOutlierMeters, 0.45);
+}
+
 TEST(SystemModuleConfigs, CullingAllowsSingleObservationPoints) {
   const ModuleConfigs configs = configsWithMinObservations(1);
   EXPECT_EQ(configs.culling.minObservationsPerPoint, 1u) << "RGB-D 深度点只挂一个观测也是合法点";

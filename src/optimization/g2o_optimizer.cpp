@@ -47,9 +47,6 @@ constexpr int kMaxTrialsAfterFailure = 10;
 
 /// 归一化平面误差的有效性下限，与边缘保持一致。
 constexpr double kMinimumDepth = ReprojectionEdge::kMinimumDepth;
-/// 深度残差硬门（米）：超过它的观测整条摘掉。fr2_desk 实测深度残差 RMS 0.154 m、最大 6.4 m，
-/// 这些离群来自 RGB-D 在窗边与反光面上的失效读数，Huber 只压权重、方向仍错。
-constexpr double kDepthOutlierMeters = 0.3;
 
 /**
  * @brief 装配一套 LM 求解器，所有权交给调用方（随后转交给 SparseOptimizer）。
@@ -298,7 +295,9 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
         continue;
       }
       auto* depthEdge = new DepthResidualEdge();
-      depthEdge->setOutlierThreshold(kDepthOutlierMeters);
+      // 硬门来自配置（<= 0 时边自己按「关闭」处理）：不同序列的深度失效率差别很大，
+      // 见 OptimizerConfig::depthOutlierMeters 的注释。
+      depthEdge->setOutlierThreshold(mConfig.depthOutlierMeters);
       depthEdge->setVertex(0, poseVertex);
       depthEdge->setPointWorld(observation.pointWorld);
       depthEdge->setMeasurement(observation.measuredDepth);
@@ -435,7 +434,7 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
         continue;
       }
       auto* depthEdge = new DepthXyzEdge();
-      depthEdge->setOutlierThreshold(kDepthOutlierMeters);
+      depthEdge->setOutlierThreshold(mConfig.depthOutlierMeters);
       depthEdge->setVertex(0, pointVertices[observation.pointIndex]);
       depthEdge->setVertex(1, frameVertices[observation.frameIndex]);
       depthEdge->setMeasurement(observation.measuredDepthMeters);

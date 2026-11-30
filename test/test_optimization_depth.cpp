@@ -224,11 +224,14 @@ std::vector<optimization::PoseObservation> toObservations(const PlanarScene& sce
 }
 
 /// 用给定配置求一帧位姿；失败时返回真值位姿（并在调用点断言）。
+///
+/// @param depthOutlierMeters 深度残差硬门（米），<= 0 表示关闭。
 utils::Mat4 refineWith(const camera::Camera& camera, const utils::Mat4& initial,
                        const std::vector<optimization::PoseObservation>& observations,
-                       double depthSigmaMeters) {
+                       double depthSigmaMeters, double depthOutlierMeters = 0.3) {
   optimization::OptimizerConfig config;
   config.depthSigmaMeters = depthSigmaMeters;
+  config.depthOutlierMeters = depthOutlierMeters;
   optimization::G2oOptimizer optimizer(config);
   const optimization::PoseOutcome outcome = optimizer.refinePose(camera, initial, observations);
   if (const auto* error = std::get_if<optimization::OptimizationError>(&outcome)) {
@@ -298,7 +301,34 @@ TEST(OptimizationDepth, 少量离谱深度被鲁棒核挡住) {
   EXPECT_LT(translationError(refined, scene.pose), 0.03);
 }
 
+TEST(OptimizationDepth, 深度硬门由配置项驱动而不是编译期常量) {
+  // 硬门的收益依赖失效深度占比：fr2_desk 上 0.3 m 硬门把 ATE 从 90.5 压到 84.9 mm，
+  // 但同一条边在 fr1_desk2 上会削弱全局 BA。因此门限必须是配置项，
+  // 这里对同一个含失效读数的场景分别用「开门」「关门」跑一遍，确认配置真的生效。
+  const camera::PinholeRgbdCamera camera = makeCamera();
+  PlanarScene scene = makePlanarScene(camera, 60, 1.0, 0.004, 615u);
+  ASSERT_GT(scene.points.size(), 30U);
+  // 全部深度都被污染成「远 3 m」：若硬门失效，整条深度通道把位姿沿视线拽走。
+  for (std::size_t index = 0; index < scene.depths.size(); ++index) {
+    scene.depths[index] += 3.0;
+  }
 
+  const utils::Mat4 initial =
+      makePose(0.0, 0.0, 0.0, utils::translationOf(scene.pose) + Eigen::Vector3d(0.02, -0.02, 0.08));
+  const std::vector<optimization::PoseObservation> observations = toObservations(scene, true);
+
+  const utils::Mat4 withoutDepth = refineWith(camera, initial, toObservations(scene, false), 0.02);
+  const utils::Mat4 gated = refineWith(camera, initial, observations, 0.02, 0.3);
+  const utils::Mat4 ungated = refineWith(camera, initial, observations, 0.02, 0.0);
+
+  // 硬门开着时，每一条失效深度都被整条摘掉，求解结果必须与「根本不装深度边」逐元素一致；
+  // 一旦门限被当成常量或者配置没传下去，这里立刻会偏离。
+  EXPECT_LT((gated - withoutDepth).cwiseAbs().maxCoeff(), 1e-9)
+      << "硬门 0.3 m 未生效：失效深度仍参与了求解";
+  // 关掉硬门后同一批观测必须真的进正规方程，否则「关掉硬门」在语义上也失效了。
+  EXPECT_GT((ungated - withoutDepth).cwiseAbs().maxCoeff(), 1e-4)
+      << "硬门关闭后失效深度没有参与求解";
+}
 
 // ---------------------------------------------------------------------------
 // ③ 二元深度边：局部 BA 里沿视线方向的地图点偏移

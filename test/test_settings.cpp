@@ -78,6 +78,11 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_DOUBLE_EQ(settings.optimization.lambdaInitial, 0.00001);
   EXPECT_DOUBLE_EQ(settings.optimization.depthSigmaMeters, 0.005);
   EXPECT_DOUBLE_EQ(settings.optimization.depthHuberMeters, 0.05);
+  // depthOutlierMeters / gravityPriorEnabled 是后加的可选字段，基准 YAML 故意不写：
+  // 缺项时必须落到「不改变既有序列行为」的那一侧（都是关闭），否则旧配置升级后
+  // 悄悄改掉精度（fr1_desk2 实测 ATE 0.0617 → 0.0674）。
+  EXPECT_DOUBLE_EQ(settings.optimization.depthOutlierMeters, 0.0);
+  EXPECT_FALSE(settings.optimization.gravityPriorEnabled);
   EXPECT_FALSE(settings.optimization.verbose);
 
   EXPECT_EQ(settings.dataSource.type, "TUM_RGBD");
@@ -203,6 +208,52 @@ TEST(Settings, LoadsOptionalRelaxedFastThreshold) {
       replaceOnce(std::string(kValidConfig), "  minThFAST: 7", "  minThFAST: 7\n  relaxedFAST: 9");
   const Settings settings = loadOk(injected);
   EXPECT_EQ(settings.orbExtractor.relaxedFastThreshold, 9);
+}
+
+TEST(Settings, LoadsOptionalDepthOutlierMeters) {
+  // 硬门写进 YAML 就必须真的生效（两条序列的取值相反，靠配置文件区分）。
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "  depthHuberMeters: 0.05",
+                  "  depthHuberMeters: 0.05\n  depthOutlierMeters: 0.45");
+  const Settings settings = loadOk(injected);
+  EXPECT_DOUBLE_EQ(settings.optimization.depthOutlierMeters, 0.45);
+}
+
+TEST(Settings, LoadsOptionalGravityPriorFlag) {
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  gravityPriorEnabled: true\n  verbose: false");
+  const Settings settings = loadOk(injected);
+  EXPECT_TRUE(settings.optimization.gravityPriorEnabled);
+}
+
+TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {
+  // 仓库自带的两份序列配置代表了「同一份代码、两套取舍」：
+  // fr2_desk 打开深度硬门与重力先验（实测各 −1~6%），fr1_desk2 保持关闭。
+  const auto loadPath = [](const std::string& path) {
+    const SettingsResult result = loadSettings(path);
+    EXPECT_TRUE(std::holds_alternative<Settings>(result))
+        << (std::holds_alternative<SettingsErrors>(result)
+                ? describeErrors(std::get<SettingsErrors>(result))
+                : std::string{});
+    return std::holds_alternative<Settings>(result) ? std::get<Settings>(result) : Settings{};
+  };
+
+  const Settings fr2 = loadPath(std::string(SFC_SOURCE_DIR) + "/config/tum_freiburg2_desk.yaml");
+  EXPECT_DOUBLE_EQ(fr2.optimization.depthOutlierMeters, 0.3);
+  EXPECT_TRUE(fr2.optimization.gravityPriorEnabled);
+
+  const Settings fr1 = loadPath(std::string(SFC_SOURCE_DIR) + "/config/tum_freiburg1_desk2.yaml");
+  EXPECT_DOUBLE_EQ(fr1.optimization.depthOutlierMeters, 0.0);
+  EXPECT_FALSE(fr1.optimization.gravityPriorEnabled);
+}
+
+TEST(Settings, RejectsNegativeDepthOutlierMeters) {
+  const std::string broken = replaceOnce(std::string(kValidConfig), "  depthHuberMeters: 0.05",
+                                         "  depthHuberMeters: 0.05\n  depthOutlierMeters: -0.5");
+  const SettingsErrors errors = loadErr(broken);
+  const SettingsError* error = findError(errors, "Optimization.depthOutlierMeters");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
 }
 
 // ---------- 闭环段（可选整段） ----------

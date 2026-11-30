@@ -58,7 +58,8 @@ struct OptimizationError {
 };
 
 /// 优化器配置，默认值与 config/tum_rgbd.yaml 的 Optimization 段一致。
-struct OptimizerConfig {  int maxIterations = 20;              ///< 迭代次数上限
+struct OptimizerConfig {
+  int maxIterations = 20;              ///< 迭代次数上限
   double convergenceThreshold = 1e-3;  ///< chi2 相对下降低于此值即认为收敛
   double lambdaInitial = 1e-5;         ///< LM 阻尼初值
   double huberDelta = 1.0;             ///< Huber 核阈值，单位是归一化坐标下的残差范数
@@ -71,6 +72,21 @@ struct OptimizerConfig {  int maxIterations = 20;              ///< 迭代次数
   double depthSigmaMeters = 0.005;
   /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
   double depthHuberDeltaMeters = 0.05;
+  /**
+   * @brief 深度残差硬门（米）：|残差| 超过它的深度边整条摘掉（误差与雅可比一起归零）；
+   * `<= 0` 表示关闭硬门，所有深度边按原样进残差。
+   *
+   * 为什么需要它：RGB-D 在窗边、反光面、深度洞边缘会给出完全失效的读数，残差能到
+   * 几米；Huber 只压权重不改方向，错方向的梯度照样进正规方程。fr2_desk 全量实测
+   * 深度残差 RMS 0.154 m / 最大 6.4 m，加 0.3 m 硬门后 ATE 90.5 → 84.9 mm。
+   *
+   * 为什么必须是可配置项而不是常量：硬门的收益依赖「深度失效帧的占比」。fr1_desk2
+   * 是近距离慢速桌面序列，失效读数少，摘掉 0.3 m 以外的边等于把本来有效的约束
+   * （地图点位置偏差 + 相机沿视线漂移）一起丢掉，全局 BA 变弱、ATE 反而回退
+   * （0.0617 → 0.0674）。两条序列的正确取值不同，只能落到 YAML 的
+   * `Optimization.depthOutlierMeters`，代码默认取「关闭」，需要收益的序列显式打开。
+   */
+  double depthOutlierMeters = 0.0;
   bool verbose = false;  ///< 是否让 g2o 打印每次迭代
 };
 

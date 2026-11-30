@@ -138,6 +138,12 @@ Optimization:
   lambdaInitial: 0.00001
   depthSigmaMeters: 0.005
   depthHuberMeters: 0.05
+  # 深度残差硬门：本序列深度失效率高（残差 RMS 0.154 m、最大 6.4 m），
+  # 0.3 m 门把 ATE 从 90.54 压到 84.93 mm；fr1_desk2 上同一开关是负收益，故默认关闭。
+  depthOutlierMeters: 0.3
+  # 重力/平面先验：本序列有稳定的桌面/地面平面，覆盖 39/237 个关键帧，
+  # 配合平面门槛下调把 ATE 从 87.71 压到 85.46 mm；fr1_desk2 上是负收益，故默认关闭。
+  gravityPriorEnabled: true
   verbose: false
 
 # ---------------------------------------------------------------------------
