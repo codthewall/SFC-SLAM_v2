@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -45,8 +46,9 @@ class GatedOptimizer final : public optimization::Optimizer {
 
   [[nodiscard]] optimization::PoseOutcome refinePose(
       const camera::Camera& camera, const utils::Mat4& initialPose,
-      const std::vector<optimization::PoseObservation>& observations) const override {
-    return mInner.refinePose(camera, initialPose, observations);
+      const std::vector<optimization::PoseObservation>& observations,
+      const std::optional<optimization::PosePrior>& prior) const override {
+    return mInner.refinePose(camera, initialPose, observations, prior);
   }
 
   [[nodiscard]] BaOutcome localBundleAdjustment(
@@ -97,8 +99,9 @@ class FailingOptimizer final : public optimization::Optimizer {
 
   [[nodiscard]] optimization::PoseOutcome refinePose(
       const camera::Camera& camera, const utils::Mat4& initialPose,
-      const std::vector<optimization::PoseObservation>& observations) const override {
-    return mInner.refinePose(camera, initialPose, observations);
+      const std::vector<optimization::PoseObservation>& observations,
+      const std::optional<optimization::PosePrior>& prior) const override {
+    return mInner.refinePose(camera, initialPose, observations, prior);
   }
 
   [[nodiscard]] BaOutcome localBundleAdjustment(

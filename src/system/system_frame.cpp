@@ -135,6 +135,8 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   // 预测失败（历史不足、时间戳回退）时退回参考帧位姿：宁可初值偏差大一点，
   // 也不要用一个外推自洽但错误的位姿去引导匹配。
   input.initialPose = predicted.value_or(currentKeyFrame->pose());
+  // 只有恒速模型真的给出了预测，才允许把它当 BA 的软先验；兜底位姿不是预测。
+  input.initialPoseIsPrediction = predicted.has_value();
   input.reference = currentKeyFrame;
   input.camera = camera.get();
   // 局部地图 = 参考帧 + 共视邻居：只投影参考帧自己的点，会让可用地图点在换参考帧

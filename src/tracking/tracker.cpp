@@ -83,6 +83,8 @@ struct RefinementInput {
   std::size_t baselineInlierCount = 0;
   /// 内点判定的重投影阈值（像素）。
   double thresholdPixels = 0.0;
+  /// 可选的软先验（常速预测位姿）；空表示不约束。
+  std::optional<optimization::PosePrior> prior;
 };
 
 /// 位姿精化阶段的产物。
@@ -127,7 +129,7 @@ struct RefinementOutput {
   }
 
   const optimization::PoseOutcome refined =
-      optimizer.refinePose(camera, input.initialPose, observations);
+      optimizer.refinePose(camera, input.initialPose, observations, input.prior);
   if (std::holds_alternative<optimization::OptimizationError>(refined)) {
     // BA 失败不改变跟踪结论：PnP 的解已经通过内点检验，保留它并记一条日志。
     spdlog::warn("Tracker: motion-only BA 失败，沿用 PnP 位姿：{}",
@@ -196,6 +198,12 @@ Tracker::Tracker(TrackerConfig config, std::shared_ptr<const optimization::Optim
   }
   if (mConfig.minInliers < 1) {
     throw std::invalid_argument("Tracker: minInliers 必须大于等于 1");
+  }
+  if (!(mConfig.motionPriorTranslationSigmaMeters > 0.0)) {
+    throw std::invalid_argument("Tracker: motionPriorTranslationSigmaMeters 必须为正");
+  }
+  if (!(mConfig.motionPriorRotationSigmaDeg > 0.0)) {
+    throw std::invalid_argument("Tracker: motionPriorRotationSigmaDeg 必须为正");
   }
   if (!(mConfig.searchRadiusPixels > 0.0)) {
     throw std::invalid_argument("Tracker: searchRadiusPixels 必须为正");
@@ -273,6 +281,15 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
     refinement.initialPose = *pnpPose;
     refinement.baselineInlierCount = pnpInlierCount;
     refinement.thresholdPixels = mConfig.pnpReprojectionError;
+    // 只有初值确实来自恒速预测时才拴先验：兜底初值（上一帧 / 参考帧位姿）在
+    // 相机真的移动时是错的，拴上去会把位姿拖住（见 TrackInput::initialPoseIsPrediction）。
+    if (mConfig.motionPriorEnabled && input.initialPoseIsPrediction) {
+      optimization::PosePrior prior;
+      prior.pose = input.initialPose;
+      prior.translationSigmaMeters = mConfig.motionPriorTranslationSigmaMeters;
+      prior.rotationSigmaDeg = mConfig.motionPriorRotationSigmaDeg;
+      refinement.prior = prior;
+    }
     applyRefinement(*mOptimizer, camera, refinement, result);
   }
 

@@ -85,6 +85,7 @@ add_library(sfc_io
   src/io/frame.cpp
   src/io/frame_source.cpp
   src/io/trajectory_writer.cpp
+    src/io/trajectory_smoother.cpp
   src/io/trajectory_evaluation.cpp
 )
 target_link_libraries(sfc_io PUBLIC
@@ -279,6 +280,7 @@ sfc_add_test(io
   test/test_frame_source.cpp
   test/test_tum_rgbd_source.cpp
   test/test_trajectory_writer.cpp
+    test/test_trajectory_smoother.cpp
   test/test_trajectory_evaluation.cpp
 )
 sfc_add_test(map test/test_covisibility_graph.cpp test/test_map.cpp)
@@ -287,6 +289,7 @@ sfc_add_test(optimization
   test/test_reprojection_edge.cpp
   test/test_optimizer.cpp
   test/test_optimizer_ba.cpp
+  test/test_optimizer_prior.cpp
   test/test_optimization_depth.cpp
   test/test_optimization_pose_graph.cpp
 )
@@ -342,6 +345,7 @@ sfc_add_test(tracking
   test/test_motion_model.cpp
   test/test_tracker.cpp
   test/test_tracker_errors.cpp
+  test/test_tracker_prior.cpp
   test/test_tracking_session.cpp
   test/test_tracking_session_relocalization.cpp
   test/test_relocalizer.cpp

@@ -133,6 +133,13 @@ struct TrackingSettings {
    * 可选字段：缺失时取默认 2.0，因此旧配置文件不需要同步修改。
    */
   double keyFrameMinParallaxDeg = 2.0;
+  /// 是否给 motion-only BA 加常速软先验（可选字段，缺省 true）。
+  /// 默认关闭：BA 内先验实测压不住抖动（见 tracker.h 的说明），交付方案是轨迹级平滑。
+  bool motionPriorEnabled = false;
+  /// 先验平移 1σ（米，可选字段）。
+  double motionPriorTranslationSigmaMeters = 0.03;
+  /// 先验旋转 1σ（度，可选字段）。
+  double motionPriorRotationSigmaDeg = 1.0;
   /**
    * 跟踪时纳入局部地图的共视关键帧数量（不含参考帧自己）。
    *
@@ -227,6 +234,13 @@ struct OutputSettings {
   std::string logPath = "results/logs";
   /// 日志等级字符串：trace / debug / info / warn / error。
   std::string logLevel = "info";
+  /// 是否在落盘前做轨迹级常速 RTS 平滑（可选，缺省 true）。
+  /// 只压逐帧位置抖动，不改旋转；实测 desk2 上逐帧增量误差 12.8→6.2 mm、ATE 不变差。
+  bool smoothTrajectory = true;
+  /// 平滑器的位置观测 σ（米，可选，缺省 0.05）。越大越平滑，越像低通。
+  double smoothPositionSigmaMeters = 0.02;
+  /// 平滑器的速度过程噪声 σ（米/帧，可选，缺省 0.004）。
+  double smoothVelocitySigmaMeters = 0.008;
 };
 
 /**

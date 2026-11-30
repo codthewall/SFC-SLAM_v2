@@ -15,6 +15,7 @@
 
 #include <cmath>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <variant>
@@ -30,6 +31,7 @@
 
 #include "optimization/depth_edge.h"
 #include "optimization/depth_xyz_edge.h"
+#include "optimization/pose_prior_edge.h"
 #include "optimization/reprojection_edge.h"
 
 namespace sfc_slam::optimization {
@@ -181,9 +183,19 @@ G2oOptimizer::G2oOptimizer(OptimizerConfig config) : mConfig(config) {
 }
 
 PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::Mat4& initialPose,
-                                     const std::vector<PoseObservation>& observations) const {
+                                     const std::vector<PoseObservation>& observations,
+                                     const std::optional<PosePrior>& prior) const {
   if (!utils::isRigidTransform(initialPose)) {
     return OptimizationError{OptimizationErrorCode::kInvalidInput, "位姿初值不是刚体变换"};
+  }
+
+  // 先验的 σ 必须为正：0 或负数会让信息矩阵取到 inf，LM 直接崩掉。
+  if (prior.has_value() &&
+      (!(prior->translationSigmaMeters > 0.0) || !(prior->rotationSigmaDeg > 0.0))) {
+    return OptimizationError{OptimizationErrorCode::kInvalidConfig,
+                             "位姿先验的 σ 必须为正（平移 " +
+                                 std::to_string(prior->translationSigmaMeters) + " m，旋转 " +
+                                 std::to_string(prior->rotationSigmaDeg) + " 度）"};
   }
 
   // 先把可用观测筛出来：去畸变失败、或落在相机后方的都不要进图。
@@ -222,6 +234,26 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
   poseVertex->setId(0);
   poseVertex->setEstimate(toSe3Quat(initialPose));
   optimizer.addVertex(poseVertex);
+
+  // 软先验：一条一元边把位姿拴在预测位姿上（见 optimizer.h 的 PosePrior）。
+  // 残差是 log(T_pred^-1 · T_cur) 的 6 维最小向量，前三项是米、后三项是弧度，
+  // 所以信息矩阵直接取 1/σ²，chi2 与重投影边（像素²）同量纲可比。
+  if (prior.has_value()) {
+    auto* priorEdge = new PosePriorEdge();
+    priorEdge->setVertex(0, poseVertex);
+    priorEdge->setMeasurement(toSe3Quat(prior->pose));
+    Eigen::Matrix<double, 6, 6> priorInformation = Eigen::Matrix<double, 6, 6>::Zero();
+    const double translationVariance =
+        prior->translationSigmaMeters * prior->translationSigmaMeters;
+    const double rotationRadians = prior->rotationSigmaDeg * std::numbers::pi / 180.0;
+    const double rotationVariance = rotationRadians * rotationRadians;
+    for (int axis = 0; axis < 3; ++axis) {
+      priorInformation(axis, axis) = 1.0 / translationVariance;
+      priorInformation(axis + 3, axis + 3) = 1.0 / rotationVariance;
+    }
+    priorEdge->setInformation(priorInformation);
+    optimizer.addEdge(priorEdge);
+  }
 
   const Eigen::Matrix2d information = pixelInformation(camera);
 

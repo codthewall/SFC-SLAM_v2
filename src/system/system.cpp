@@ -17,8 +17,12 @@
 
 #include "system/system.h"
 
+#include "io/trajectory_smoother.h"
+#include "io/trajectory_writer.h"
+
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -192,6 +196,30 @@ void System::shutdown() {
   // 写轨迹之前做一次全图精化：它改的是「已经算完的位姿」，因此必须早于落盘，
   // 也必须晚于所有帧处理（中途精化会让后续帧基于重排过的地图跟踪）。
   mImpl->runGlobalBundleAdjustment();
+
+  // 轨迹级平滑：全局 BA 之后、落盘之前。只动位置、不动旋转，理由见
+  // io/trajectory_smoother.h 头注释里的实测数据（BA 内加先验压不住 58% 的高频抖动）。
+  if (mImpl->settings.output.smoothTrajectory && mImpl->trajectory.size() >= 3) {
+    io::TrajectorySmootherConfig smoother;
+    smoother.positionSigmaMeters = mImpl->settings.output.smoothPositionSigmaMeters;
+    smoother.velocitySigmaMeters = mImpl->settings.output.smoothVelocitySigmaMeters;
+    const std::vector<io::TrajectorySample> smoothed =
+        io::smoothTrajectory(mImpl->trajectory, smoother);
+    double shiftSum = 0.0;
+    double shiftMax = 0.0;
+    for (std::size_t index = 0; index < smoothed.size(); ++index) {
+      const double shift = (smoothed[index].pose.block<3, 1>(0, 3) -
+                            mImpl->trajectory[index].pose.block<3, 1>(0, 3)).norm();
+      shiftSum += shift;
+      shiftMax = std::max(shiftMax, shift);
+    }
+    mImpl->trajectory.assign(smoothed.begin(), smoothed.end());
+    spdlog::info("System: 轨迹平滑完成 {} 帧（σp {:.3f} m，σv {:.4f} m/帧），"
+                 "平均位移 {:.1f} mm，最大 {:.1f} mm",
+                 mImpl->trajectory.size(), smoother.positionSigmaMeters,
+                 smoother.velocitySigmaMeters, shiftSum / static_cast<double>(smoothed.size()) * 1000.0,
+                 shiftMax * 1000.0);
+  }
   // 显式加 io:: 前缀：轨迹写出已移到 io 层，`TrajectoryEntry` 是它的类型别名，
   // 而 ADL 会把 io 里的同名函数也拉进候选集，裸名调用会变成重载歧义。
   const std::size_t written = io::writeTrajectoryFile(mImpl->settings.output.trajectoryPath,

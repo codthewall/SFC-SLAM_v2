@@ -237,8 +237,9 @@ class RecordingOptimizer final : public optimization::Optimizer {
 
   [[nodiscard]] optimization::PoseOutcome refinePose(
       const camera::Camera& camera, const utils::Mat4& initialPose,
-      const std::vector<optimization::PoseObservation>& observations) const override {
-    return mInner.refinePose(camera, initialPose, observations);
+      const std::vector<optimization::PoseObservation>& observations,
+      const std::optional<optimization::PosePrior>& prior) const override {
+    return mInner.refinePose(camera, initialPose, observations, prior);
   }
 
   [[nodiscard]] optimization::BaOutcome localBundleAdjustment(
@@ -281,9 +282,11 @@ class ScriptedOptimizer final : public optimization::Optimizer {
 
   [[nodiscard]] optimization::PoseOutcome refinePose(
       const camera::Camera& camera, const utils::Mat4& initialPose,
-      const std::vector<optimization::PoseObservation>& observations) const override {
+      const std::vector<optimization::PoseObservation>& observations,
+      const std::optional<optimization::PosePrior>& prior) const override {
     (void)camera;
     (void)observations;
+    (void)prior;
     return initialPose;
   }
 

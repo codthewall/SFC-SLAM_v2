@@ -276,6 +276,14 @@ TrackingSettings readTracking(Reader& reader) {
   // 局部地图规模同属后加的调参项，同样可选读取。
   tracking.localMapKeyFrames =
       reader.optional<int>(section, prefix, "localMapKeyFrames", tracking.localMapKeyFrames);
+  // 常速软先验同样是后加的调参项：旧配置缺这三项时取默认（开启、σ 3 cm / 1°）。
+  tracking.motionPriorEnabled =
+      reader.optional<bool>(section, prefix, "motionPriorEnabled", tracking.motionPriorEnabled);
+  tracking.motionPriorTranslationSigmaMeters = reader.optional<double>(
+      section, prefix, "motionPriorTranslationSigmaMeters",
+      tracking.motionPriorTranslationSigmaMeters);
+  tracking.motionPriorRotationSigmaDeg = reader.optional<double>(
+      section, prefix, "motionPriorRotationSigmaDeg", tracking.motionPriorRotationSigmaDeg);
 
   checkIntAtLeast(reader, prefix + ".motionModelWindow", tracking.motionModelWindow, 1);
   checkDoubleAtLeast(reader, prefix + ".pnpReprojectionError", tracking.pnpReprojectionError, 1e-9);
@@ -310,6 +318,11 @@ TrackingSettings readTracking(Reader& reader) {
                      0.0);
   // 0 合法：表示只用参考帧自己的点、不扩到共视邻居。
   checkIntAtLeast(reader, prefix + ".localMapKeyFrames", tracking.localMapKeyFrames, 0);
+  // σ 必须为正：0 会让先验信息矩阵取到 inf，LM 直接崩。
+  checkDoubleAtLeast(reader, prefix + ".motionPriorTranslationSigmaMeters",
+                     tracking.motionPriorTranslationSigmaMeters, 1e-6);
+  checkDoubleAtLeast(reader, prefix + ".motionPriorRotationSigmaDeg",
+                     tracking.motionPriorRotationSigmaDeg, 1e-6);
 
   return tracking;
 }
@@ -404,12 +417,23 @@ OutputSettings readOutput(Reader& reader) {
   output.logPath = reader.require<std::string>(section, prefix, "logPath", output.logPath);
   output.logLevel = reader.require<std::string>(section, prefix, "logLevel", output.logLevel);
 
+  // 轨迹平滑（可选）：旧配置缺这三项时取默认，属于「后处理开关」，不影响跟踪。
+  output.smoothTrajectory = reader.optional<bool>(section, prefix, "smoothTrajectory", output.smoothTrajectory);
+  output.smoothPositionSigmaMeters = reader.optional<double>(
+      section, prefix, "smoothPositionSigmaMeters", output.smoothPositionSigmaMeters);
+  output.smoothVelocitySigmaMeters = reader.optional<double>(
+      section, prefix, "smoothVelocitySigmaMeters", output.smoothVelocitySigmaMeters);
+
   const std::vector<std::string> levels = {"trace", "debug", "info", "warn", "error", "critical"};
   if (std::find(levels.begin(), levels.end(), output.logLevel) == levels.end()) {
     reader.unsupported(prefix + ".logLevel",
                        fmt::format("日志等级 '{}' 未识别，可选：trace/debug/info/warn/error/critical",
                                    output.logLevel));
   }
+  checkDoubleAtLeast(reader, prefix + ".smoothPositionSigmaMeters",
+                     output.smoothPositionSigmaMeters, 1e-6);
+  checkDoubleAtLeast(reader, prefix + ".smoothVelocitySigmaMeters",
+                     output.smoothVelocitySigmaMeters, 1e-6);
   if (output.trajectoryPath.empty()) {
     reader.invalid(prefix + ".trajectoryPath", "轨迹输出路径不能为空");
   }

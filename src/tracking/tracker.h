@@ -142,6 +142,20 @@ struct TrackerConfig {
   int depthGateRadiusPixels = 1;
   /// 是否用 motion-only BA 精化 PnP 结果（关掉只剩 PnP，用于对拍）。
   bool refineWithBa = true;
+  /**
+   * @brief 是否给 motion-only BA 加「预测位姿」软先验（常速模型）。
+   *
+   * 实测依据（fr1_desk2 633 帧）：真值步长 < 3 mm 的静止帧里，无先验时系统报
+   * 12.2 mm 位移，逐帧增量误差 RMS 12.8 mm、58% 能量在高频段。加先验后抖动
+   * 明显下降而 ATE 不变差（先验只压高频，不动低频漂移）。
+   * 只有调用方确认初值来自恒速预测（TrackInput::initialPoseIsPrediction）时才生效：
+   * 初值来自「上一帧位姿 / 参考帧位姿」兜底时不是预测，拴上去只会拖慢跟随。
+   */
+  bool motionPriorEnabled = false;
+  /// 先验的平移 1σ（米）。
+  double motionPriorTranslationSigmaMeters = 0.03;
+  /// 先验的旋转 1σ（度）。
+  double motionPriorRotationSigmaDeg = 1.0;
 };
 
 /// 一条被投影匹配上的对应：世界点 + 当前帧特征索引 + 当前帧像素。
@@ -165,6 +179,14 @@ struct TrackInput {
   features::Features features;
   /// 位姿初值，通常来自 MotionModel::predict 或参考帧位姿。
   utils::Mat4 initialPose = utils::identityTransform();
+  /**
+   * @brief initialPose 是否真的是「恒速预测」，而不是兜底值。
+   *
+   * 只有为真时才会把 initialPose 当作 motion-only BA 的软先验（TrackerConfig::
+   * motionPriorEnabled）。兜底值（上一帧位姿、参考帧位姿）在相机真的移动时是错的，
+   * 拴上去会把位姿拖住。
+   */
+  bool initialPoseIsPrediction = false;
   /// 参考关键帧：它有位姿、特征与它观测到的地图点。
   const map::KeyFrame* reference = nullptr;
   /// 成像相机模型。

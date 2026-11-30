@@ -20,6 +20,7 @@
  */
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,7 +43,8 @@ class G2oOptimizer final : public Optimizer {
 
   [[nodiscard]] PoseOutcome refinePose(
       const camera::Camera& camera, const utils::Mat4& initialPose,
-      const std::vector<PoseObservation>& observations) const override;
+      const std::vector<PoseObservation>& observations,
+      const std::optional<PosePrior>& prior = std::nullopt) const override;
 
   [[nodiscard]] BaOutcome localBundleAdjustment(
       const camera::Camera& camera, const std::vector<BaFrame>& frames,

@@ -136,6 +136,10 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.keyFrameDecision.minInlierCount =
       static_cast<std::size_t>(settings.tracking.keyFrameMinInlierCount);
   configs.keyFrameDecision.minParallaxDeg = settings.tracking.keyFrameMinParallaxDeg;
+  configs.tracker.motionPriorEnabled = settings.tracking.motionPriorEnabled;
+  configs.tracker.motionPriorTranslationSigmaMeters =
+      settings.tracking.motionPriorTranslationSigmaMeters;
+  configs.tracker.motionPriorRotationSigmaDeg = settings.tracking.motionPriorRotationSigmaDeg;
 }
 
 /// 建图侧的配置（三角化、局部 BA、剔除）。

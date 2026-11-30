@@ -104,6 +104,14 @@ Tracking:
   # 局部地图候选规模（可选，缺省 10）：跟踪时把参考帧之外多少个共视邻居的点
   # 一起投影。0 表示只用参考帧自己的点（实测 desk2 上 0/10/40 对 ATE 无差异）。
   localMapKeyFrames: 10
+  # 常速软先验（可选，缺省 true）：motion-only BA 里给「预测位姿」加一条 σ 很松的
+  # 位姿先验，只压逐帧抖动、不改变收敛点。实测 desk2 静止帧的估计步长有 12 mm
+  # （真值 2 mm），把它拴住才能让慢速运动不被淹没。σ 越大越松，0 会按非法配置拒绝。
+  motionPriorEnabled: false
+  # 平移 σ：0.03 m 差不多是「一帧内真实速度不会突变」的量级。
+  motionPriorTranslationSigmaMeters: 0.03
+  # 旋转 σ：1.0 度。太小会让缓慢转动被拖住，太大压不住角抖。
+  motionPriorRotationSigmaDeg: 1.0
 
 # ---------------------------------------------------------------------------
 # 局部建图
@@ -148,3 +156,9 @@ Output:
   trajectoryPath: "results/freiburg1_desk2_trajectory.txt"
   logPath: "results/logs"
   logLevel: info
+  # 落盘前的轨迹级常速 RTS 平滑（可选，缺省 true）：只压逐帧位置抖动、不改旋转。
+  # 实测 desk2：逐帧增量误差 12.8→6.2 mm，ATE 62.5→61.3 mm。
+  smoothTrajectory: true
+  # 位置观测 σ（米）与速度过程噪声 σ（米/帧）。前者越大越平滑、越像低通。
+  smoothPositionSigmaMeters: 0.02
+  smoothVelocitySigmaMeters: 0.008

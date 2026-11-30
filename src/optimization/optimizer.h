@@ -22,6 +22,7 @@
  */
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -57,8 +58,7 @@ struct OptimizationError {
 };
 
 /// 优化器配置，默认值与 config/tum_rgbd.yaml 的 Optimization 段一致。
-struct OptimizerConfig {
-  int maxIterations = 20;              ///< 迭代次数上限
+struct OptimizerConfig {  int maxIterations = 20;              ///< 迭代次数上限
   double convergenceThreshold = 1e-3;  ///< chi2 相对下降低于此值即认为收敛
   double lambdaInitial = 1e-5;         ///< LM 阻尼初值
   double huberDelta = 1.0;             ///< Huber 核阈值，单位是归一化坐标下的残差范数
@@ -88,9 +88,25 @@ struct PoseObservation {
   double measuredDepthMeters = 0.0;
 };
 
+/**
+ * @brief 单帧位姿的软先验：把优化后的位姿拴在预测位姿附近。
+ *
+ * 存在的理由（实测）：没有先验时每帧位姿是独立估计的，白噪声直接进轨迹。
+ * fr1_desk2 全量 633 帧上，真值步长 < 3 mm 的静止帧里系统仍报 12.2 mm 的位移
+ * （6.2 倍），逐帧增量误差 RMS 12.8 mm，其中 58% 的能量落在 > 0.25 周期/帧的
+ * 高频段。这类高频抖动靠先验压，靠调匹配阈值压不住（matchRatioTest 0.80、
+ * pnpReprojectionError 3.0、depthSigma 0.01/0.02 实测都让 ATE 变差）。
+ *
+ * 先验强度按 1σ 给：σ 越大越不约束，σ→0 退化成「位姿就等于预测」。
+ */
+struct PosePrior {
+  utils::Mat4 pose = utils::identityTransform();  ///< 预测位姿（常速模型的输出）
+  double translationSigmaMeters = 0.03;           ///< 平移允许偏差（1σ，米，各向同性）
+  double rotationSigmaDeg = 1.0;                  ///< 旋转允许偏差（1σ，度，各轴）
+};
+
 /// BA 中的一帧：位姿初值 + 是否固定（固定帧只提供约束，不被更新）。
-struct BaFrame {
-  utils::Mat4 pose = utils::identityTransform();
+struct BaFrame {  utils::Mat4 pose = utils::identityTransform();
   bool fixed = false;
 };
 
@@ -145,11 +161,13 @@ class Optimizer {
    * @param camera 相机模型，用来把像素去畸变成归一化坐标并取内参。
    * @param initialPose 位姿初值，通常来自恒速模型预测或 PnP。
    * @param observations 3D-2D 观测集合；落在畸变有效域外的会被跳过并计数。
+   * @param prior 可选的软先验（见 PosePrior）；传空表示不约束，位姿完全由观测决定。
    * @return 精化后的位姿，或带原因的错误。
    */
   [[nodiscard]] virtual PoseOutcome refinePose(
       const camera::Camera& camera, const utils::Mat4& initialPose,
-      const std::vector<PoseObservation>& observations) const = 0;
+      const std::vector<PoseObservation>& observations,
+      const std::optional<PosePrior>& prior = std::nullopt) const = 0;
 
   /**
    * @brief 局部 BA：同时优化一组关键帧位姿与它们观测到的地图点。
