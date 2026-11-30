@@ -41,6 +41,17 @@ struct GravityPriorBuildConfig {
   std::size_t minFrames = 5;
   /// 平均合成向量长度的下限（0–1）。低于它认为各帧平面不一致，放弃先验。
   double minAgreement = 0.8;
+  /**
+   * @brief 聚类后精修：只保留与簇平均值夹角不超过该值的帧（度）；0 表示不精修。
+   *
+   * 20° 的聚类门只保证「大致是同一块面」，实际混进来的显示器背面、桌面边缘会把
+   * 平均方向拉歪 1–2°。这在本轮实测里是硬约束：σ 一旦从 2° 收到 0.5°，这些帧的
+   * 残差就成了主导项，fr2_desk 的 ATE 从 0.0855 掉到 0.1134。把偏斜帧剔出观测集
+   * 之后，收紧 σ 才可能是正收益。
+   */
+  double refineDegrees = 2.0;
+  /// 精修的迭代次数上限：每轮重算均值并剔除外围，直到没有可剔的帧。
+  std::size_t refineIterations = 4;
   /// 传给求解器的 σ（度）。
   double sigmaDegrees = 2.0;
 };
@@ -49,7 +60,9 @@ struct GravityPriorBuildConfig {
 struct GravityEstimate {
   optimization::GravityPrior prior;  ///< 可直接交给 `localBundleAdjustment`
   double agreement = 0.0;            ///< 平均合成向量长度（0–1）
-  std::size_t usedFrames = 0;        ///< 实际投票的帧数
+  std::size_t usedFrames = 0;        ///< 实际进观测集的帧数
+  /// 被精修剔掉的帧数（0 表示簇内本来就一致）。
+  std::size_t droppedFrames = 0;
 };
 
 /**

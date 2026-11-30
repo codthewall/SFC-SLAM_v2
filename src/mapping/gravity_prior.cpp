@@ -22,6 +22,78 @@ struct Sample {
   Eigen::Vector3d normalWorld = Eigen::Vector3d::UnitY();
 };
 
+/// 一组法向的归一化平均；退化（相互抵消）时返回零向量。
+Eigen::Vector3d meanDirection(const std::vector<Sample>& samples,
+                              const std::vector<std::size_t>& members) {
+  Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+  for (const std::size_t index : members) {
+    sum += samples[index].normalWorld;
+  }
+  if (!(sum.norm() > 1e-9)) {
+    return Eigen::Vector3d::Zero();
+  }
+  return sum.normalized();
+}
+
+/**
+ * @brief 从簇里挑出真正属于同一块面的帧。
+ *
+ * 不能直接拿簇均值当基准再把外围剔掉：簇里如果分成两群（干净地面 + 斜 8° 的
+ * 显示器背面），均值会落在两群之间，于是**两群同时**被判成离群，一轮剔空、
+ * 只能整簇回退。实测就是这里出了问题（6 干净 + 3 斜 8° 一帧都没剔掉）。
+ * 改为先找「邻居最多的那一帧」当种子，再以种子方向为基准迭代收敛：这样总是
+ * 收敛到成员最多的那一群，而不是被少数偏斜帧拉走的中间方向。
+ */
+std::vector<std::size_t> refineMembers(const std::vector<Sample>& samples,
+                                       std::vector<std::size_t> members, double degrees,
+                                       std::size_t iterations, std::size_t minFrames) {
+  if (!(degrees > 0.0) || iterations == 0 || members.size() < 2U) {
+    return members;
+  }
+  const double cosLimit = std::cos(degrees * (3.14159265358979323846 / 180.0));
+  std::size_t seed = members.front();
+  std::size_t bestNeighbours = 0;
+  for (const std::size_t candidate : members) {
+    std::size_t neighbours = 0;
+    for (const std::size_t other : members) {
+      if (samples[candidate].normalWorld.dot(samples[other].normalWorld) >= cosLimit) {
+        ++neighbours;
+      }
+    }
+    if (neighbours > bestNeighbours) {
+      bestNeighbours = neighbours;
+      seed = candidate;
+    }
+  }
+
+  Eigen::Vector3d center = samples[seed].normalWorld;
+  std::vector<std::size_t> kept;
+  for (std::size_t round = 0; round < iterations; ++round) {
+    std::vector<std::size_t> selected;
+    selected.reserve(members.size());
+    for (const std::size_t index : members) {
+      if (samples[index].normalWorld.dot(center) >= cosLimit) {
+        selected.push_back(index);
+      }
+    }
+    if (selected.size() < minFrames) {
+      // 种子周围凑不够帧：说明这块「面」本来就散，整簇回退而不是硬凑方向。
+      return members;
+    }
+    const Eigen::Vector3d mean = meanDirection(samples, selected);
+    if (mean.norm() < 1e-9) {
+      return members;
+    }
+    const bool stable = selected == kept;
+    kept.swap(selected);
+    center = mean;
+    if (stable) {
+      break;
+    }
+  }
+  return kept.empty() ? members : kept;
+}
+
 }  // namespace
 
 std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame*>& frames,
@@ -31,6 +103,9 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
   }
   if (!(config.sigmaDegrees > 0.0)) {
     throw std::invalid_argument("重力先验的 σ 必须为正（度）");
+  }
+  if (config.refineDegrees < 0.0) {
+    throw std::invalid_argument("重力先验的精修门必须非负（度，0 表示不精修）");
   }
   if (frames.size() < config.minFrames || config.frameStride == 0U) {
     return std::nullopt;
@@ -111,11 +186,18 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
     return std::nullopt;
   }
 
+  // 20° 的聚类门只保证「大致是同一块面」，混进簇里的偏斜法向会把平均方向拉歪。
+  // 收紧 σ 之前先把它们剔掉，否则残差全由这几帧主导（见 GravityPriorBuildConfig
+  // 里 refineDegrees 的注释）。
+  const std::size_t clusterSize = largest->size();
+  std::vector<std::size_t> members = refineMembers(samples, *largest, config.refineDegrees,
+                                                  config.refineIterations, config.minFrames);
+
   Eigen::Vector3d sum = Eigen::Vector3d::Zero();
-  for (const std::size_t index : *largest) {
+  for (const std::size_t index : members) {
     sum += samples[index].normalWorld;
   }
-  const double agreement = sum.norm() / static_cast<double>(largest->size());
+  const double agreement = sum.norm() / static_cast<double>(members.size());
   if (agreement < config.minAgreement) {
     spdlog::debug("GravityPrior: 簇内法向仍不一致（{:.3f} < {:.3f}），不建先验", agreement,
                   config.minAgreement);
@@ -123,14 +205,15 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
   }
 
   std::vector<Sample> selected;
-  selected.reserve(largest->size());
-  for (const std::size_t index : *largest) {
+  selected.reserve(members.size());
+  for (const std::size_t index : members) {
     selected.push_back(samples[index]);
   }
   samples.swap(selected);
   GravityEstimate estimate;
   estimate.agreement = agreement;
   estimate.usedFrames = samples.size();
+  estimate.droppedFrames = clusterSize - samples.size();
   estimate.prior.worldDirection = sum.normalized();
   estimate.prior.sigmaDegrees = config.sigmaDegrees;
   estimate.prior.observations.reserve(samples.size());
@@ -141,9 +224,11 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
     estimate.prior.observations.push_back(observation);
   }
 
-  spdlog::info("GravityPrior: 世界系重力方向 ({:.3f}, {:.3f}, {:.3f})，一致性 {:.3f}，用了 {} 帧",
+  spdlog::info("GravityPrior: 世界系重力方向 ({:.3f}, {:.3f}, {:.3f})，一致性 {:.3f}，用了 {} 帧"
+               "（精修剔除 {} 帧，门 {:.1f}°）",
                estimate.prior.worldDirection.x(), estimate.prior.worldDirection.y(),
-               estimate.prior.worldDirection.z(), agreement, samples.size());
+               estimate.prior.worldDirection.z(), agreement, samples.size(),
+               estimate.droppedFrames, config.refineDegrees);
   return estimate;
 }
 

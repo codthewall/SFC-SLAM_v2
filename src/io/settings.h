@@ -260,7 +260,16 @@ struct OptimizationSettings {
   /// 尾段最大误差 0.1347 → 0.1748 m）。同样交给序列配置 opt-in。
   bool gravityPriorEnabled = false;
   /// 平面法向与重力方向的允许偏差（1σ，度）。
+  ///
+  /// 收紧它可以压住倾斜漂移，但前提是先把簇里的偏斜法向剔干净（见
+  /// `gravityRefineDegrees`）：fr2_desk 上不精修时 σ 2°→1° 是 0.0855→0.0879（负收益），
+  /// 精修之后 σ 1° 是 0.0850（正收益）。
   double gravitySigmaDegrees = 2.0;
+  /// 聚类后精修门（度）：只保留与簇内主群夹角不超过该值的帧，0 表示不精修。
+  ///
+  /// 20° 的聚类门只保证「大致是同一块面」，fr2_desk 上 34 帧的簇收紧到 2° 后
+  /// 只剩 8 帧；正是这几帧之外的法向让收紧 σ 变成负收益。
+  double gravityRefineDegrees = 2.0;
 };
 
 /**

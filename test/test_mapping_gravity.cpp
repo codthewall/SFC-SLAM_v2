@@ -193,4 +193,86 @@ TEST(GravityPrior, RejectsInvalidAgreementGate) {
   EXPECT_THROW(mapping::buildGravityPrior(frames, config), std::invalid_argument);
 }
 
+namespace {
+
+/**
+ * @brief 造「6 帧正对地面 + 3 帧斜 8° 的显示器背面」这种真实混合。
+ *
+ * 8° 落在 20° 的聚类门内（dot 0.99 > 0.94），所以三帧偏斜法向会进同一个簇，
+ * 这正是收紧 σ 时把残差顶上去的那批帧。
+ */
+std::vector<map::KeyFrame*> makeMixedNormals(map::Map& storage, const camera::Camera& camera) {
+  std::vector<map::KeyFrame*> frames;
+  const cv::Mat clean = planeDepth(camera, Eigen::Vector3d(0.0, 0.0, -1.0), -1.5);
+  const double tilt = 8.0 * kPi / 180.0;
+  const cv::Mat slanted =
+      planeDepth(camera, Eigen::Vector3d(0.0, std::sin(tilt), -std::cos(tilt)), -1.5);
+  const features::Features features;
+  for (std::size_t index = 0; index < 6; ++index) {
+    const utils::Mat4 pose = makePose(kPi / 2.0, 0.0, 0.0,
+                                      Eigen::Vector3d(0.1 * static_cast<double>(index), 0.0, 0.0));
+    frames.push_back(
+        storage.addKeyFrame(0.1 * static_cast<double>(index), pose, features, clean, &camera));
+  }
+  for (std::size_t index = 0; index < 3; ++index) {
+    const utils::Mat4 pose = makePose(kPi / 2.0, 0.0, 0.0,
+                                      Eigen::Vector3d(0.6 + 0.1 * static_cast<double>(index), 0.3, 0.0));
+    frames.push_back(storage.addKeyFrame(
+        0.7 + 0.1 * static_cast<double>(index), pose, features, slanted, &camera));
+  }
+  return frames;
+}
+
+}  // namespace
+
+/// 簇里混进偏斜法向时，精修必须把它们剔出观测集，平均方向不能被拉歪。
+TEST(GravityPrior, RefinesSlantedNormalsOutOfTheObservationSet) {
+  const camera::PinholeRgbdCamera camera = makeCamera();
+  map::Map storage;
+  const std::vector<map::KeyFrame*> frames = makeMixedNormals(storage, camera);
+
+  mapping::GravityPriorBuildConfig config;
+  config.frameStride = 1;
+  config.minFrames = 3;
+  config.refineDegrees = 2.0;
+  const std::optional<mapping::GravityEstimate> estimate =
+      mapping::buildGravityPrior(frames, config);
+  ASSERT_TRUE(estimate.has_value()) << "精修之后剩下的干净帧仍然够建先验";
+  EXPECT_EQ(estimate->usedFrames, 6U);
+  EXPECT_EQ(estimate->droppedFrames, 3U);
+  EXPECT_EQ(estimate->prior.observations.size(), 6U);
+  EXPECT_GT(estimate->agreement, 0.999) << "剔掉偏斜帧后簇内应该几乎完全一致";
+  EXPECT_NEAR(estimate->prior.worldDirection.x(), 0.0, 1e-2);
+  EXPECT_NEAR(estimate->prior.worldDirection.y(), 1.0, 1e-2);
+  EXPECT_NEAR(estimate->prior.worldDirection.z(), 0.0, 1e-2);
+}
+
+/// 精修门为 0 时保持旧行为：全部簇成员进观测集，一帧都不剔。
+TEST(GravityPrior, KeepsEveryClusterMemberWhenRefinementIsOff) {
+  const camera::PinholeRgbdCamera camera = makeCamera();
+  map::Map storage;
+  const std::vector<map::KeyFrame*> frames = makeMixedNormals(storage, camera);
+
+  mapping::GravityPriorBuildConfig config;
+  config.frameStride = 1;
+  config.minFrames = 3;
+  config.refineDegrees = 0.0;
+  const std::optional<mapping::GravityEstimate> estimate =
+      mapping::buildGravityPrior(frames, config);
+  ASSERT_TRUE(estimate.has_value());
+  EXPECT_EQ(estimate->usedFrames, 9U);
+  EXPECT_EQ(estimate->droppedFrames, 0U);
+  EXPECT_LT(estimate->agreement, 0.999) << "偏斜帧留在簇里，一致性必然被拉低";
+}
+
+/// 精修门为负必须抛出：静默当成「不精修」会让配置错误无声通过。
+TEST(GravityPrior, RejectsNegativeRefinementGate) {
+  const camera::PinholeRgbdCamera camera = makeCamera();
+  map::Map storage;
+  const std::vector<map::KeyFrame*> frames = makeUniformKeyFrames(storage, camera, 6, kPi / 2.0);
+  mapping::GravityPriorBuildConfig config;
+  config.refineDegrees = -1.0;
+  EXPECT_THROW(mapping::buildGravityPrior(frames, config), std::invalid_argument);
+}
+
 }  // namespace sfc_slam::test

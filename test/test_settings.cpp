@@ -226,6 +226,23 @@ TEST(Settings, LoadsOptionalGravityPriorFlag) {
   EXPECT_TRUE(settings.optimization.gravityPriorEnabled);
 }
 
+TEST(Settings, LoadsOptionalGravityRefineGate) {
+  // 精修门决定「簇里哪些帧还能进观测集」，是收紧 σ 的前置条件，必须能从配置改。
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  gravityRefineDegrees: 3.5\n  verbose: false");
+  const Settings settings = loadOk(injected);
+  EXPECT_DOUBLE_EQ(settings.optimization.gravityRefineDegrees, 3.5);
+}
+
+TEST(Settings, RejectsNegativeGravityRefineGate) {
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  gravityRefineDegrees: -1.0\n  verbose: false");
+  const SettingsErrors errors = loadErr(injected);
+  const SettingsError* error = findError(errors, "Optimization.gravityRefineDegrees");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
 TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {
   // 仓库自带的两份序列配置代表了「同一份代码、两套取舍」：
   // fr2_desk 打开深度硬门与重力先验（实测各 −1~6%），fr1_desk2 保持关闭。
@@ -240,9 +257,12 @@ TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {
 
   const Settings fr2 = loadPath(std::string(SFC_SOURCE_DIR) + "/config/tum_freiburg2_desk.yaml");
   // 深度硬门在本树上对 fr2 是微负收益（0.3 → 85.706 mm、0.0 → 85.455 mm），故关；
-  // 重力先验是唯一稳定为正的序列级开关（关掉 85.455 → 86.874 mm）。
+  // 重力先验是唯一稳定为正的序列级开关（关掉 85.455 → 86.874 mm），且 σ 收到 1°
+  // 只在精修开启时为正（85.026 mm），所以两份取值必须同时锁在配置里。
   EXPECT_DOUBLE_EQ(fr2.optimization.depthOutlierMeters, 0.0);
   EXPECT_TRUE(fr2.optimization.gravityPriorEnabled);
+  EXPECT_DOUBLE_EQ(fr2.optimization.gravitySigmaDegrees, 1.0);
+  EXPECT_DOUBLE_EQ(fr2.optimization.gravityRefineDegrees, 2.0);
 
   const Settings fr1 = loadPath(std::string(SFC_SOURCE_DIR) + "/config/tum_freiburg1_desk2.yaml");
   EXPECT_DOUBLE_EQ(fr1.optimization.depthOutlierMeters, 0.0);

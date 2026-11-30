@@ -444,13 +444,16 @@ OptimizationSettings readOptimization(Reader& reader) {
   checkDoubleAtLeast(reader, prefix + ".depthHuberMeters", optimization.depthHuberMeters, 0.0);
   checkDoubleAtLeast(reader, prefix + ".depthOutlierMeters", optimization.depthOutlierMeters, 0.0);
 
-
   optimization.gravityPriorEnabled =
       reader.optional<bool>(section, prefix, "gravityPriorEnabled", optimization.gravityPriorEnabled);
   optimization.gravitySigmaDegrees = reader.optional<double>(
       section, prefix, "gravitySigmaDegrees", optimization.gravitySigmaDegrees);
   checkDoubleAtLeast(reader, prefix + ".gravitySigmaDegrees", optimization.gravitySigmaDegrees,
                      1e-3);
+  optimization.gravityRefineDegrees = reader.optional<double>(
+      section, prefix, "gravityRefineDegrees", optimization.gravityRefineDegrees);
+  checkDoubleAtLeast(reader, prefix + ".gravityRefineDegrees",
+                     optimization.gravityRefineDegrees, 0.0);
   return optimization;
 }
 

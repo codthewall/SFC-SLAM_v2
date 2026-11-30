@@ -429,6 +429,7 @@ GlobalBaOutcome refineGlobally(map::Map& map, const camera::Camera& camera,
     GravityPriorBuildConfig buildConfig;
     buildConfig.sigmaDegrees = config.gravitySigmaDegrees;
     buildConfig.minAgreement = config.gravityMinAgreement;
+    buildConfig.refineDegrees = config.gravityRefineDegrees;
     if (std::optional<GravityEstimate> estimate = buildGravityPrior(frames, buildConfig)) {
       gravity = estimate->prior;
     }

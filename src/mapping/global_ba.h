@@ -53,6 +53,8 @@ struct GlobalBaConfig {
   double gravitySigmaDegrees = 2.0;
   /// 各帧平面法向的一致性下限（0–1）；低于它放弃整条先验。
   double gravityMinAgreement = 0.8;
+  /// 聚类后精修门（度），只保留与主群夹角不超过该值的帧；0 表示不精修。
+  double gravityRefineDegrees = 2.0;
   /// 求解参数（迭代次数、Huber 阈值、深度 σ 都在这里）。
   optimization::OptimizerConfig solver;
 };

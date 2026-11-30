@@ -709,8 +709,8 @@ node build/analyze_y.js "E:/forwork/FishBot/rgbd_dataset_freiburg2_desk/groundtr
 
 ### 14.7 待办（合并前必须做）
 
-1. **fr1_desk2 回归**：`build/probe633.sh post5 a` ×2，确认 ATE 仍在 0.062 附近、
-   跟踪 633/633。本轮的改动会改变 KF 与闭环路径，不能假设 fr1 不变。
+1. ~~**fr1_desk2 回归**~~：已完成，见 §14.10.1 —— 回退来自两个被写成默认值的开关，
+   `70ab0fe` 修好后回到 0.061737，与第四轮逐位一致。
 2. 提交里没有包含出图脚本的修复（`render_compare.ps1` 的页脚帧数还是写死 633），
    要么参数化，要么把它当一次性工具。
 3. `scripts/bench.sh` 尚未覆盖 fr2；多序列基准表还是空的（本机只有两条序列）。
@@ -722,8 +722,9 @@ node build/analyze_y.js "E:/forwork/FishBot/rgbd_dataset_freiburg2_desk/groundtr
    判据：fr2 roll RMS ≤0.5°、y RMS ≤45 mm、ATE ≤75 mm。代价：需要扩展
    `Optimizer::localBundleAdjustment` 的接口（当前签名只吃 frames/points/observations），
    约 300–500 行，外加全部测试替身。
-2. **深度尺度自标定**：真值/估计路径比 1.048，说明深度还有 ~5% 的系统偏差。
-   用平面尺寸一致性或对极约束在线估一个 s，比调 `depthSigmaMeters` 更对症。
+2. ~~**深度尺度自标定**~~：**已证伪**，见 §14.10.2 —— 地图尺度与深度尺度只差 0.5%
+   （深度残差中位 1.1 cm），4.2% 在「深度 vs MoCap 真值」之间，代码侧自标定只会拟合
+   评测口径，且 fr1/fr2 符号相反。
 3. **闭环召回**：fr2 只认回 1 次，说明外观检索的召回不够（`minSharedRatio=0.05`、
    `maxCandidates=3`、每关键帧只检一次）。可先用真值算出「应该有多少次重访」作为上界，
    再按召回率调参，而不是像本轮那样只盯 ATE（放松门槛那次 2 次闭环反而更差）。
@@ -737,3 +738,169 @@ node build/analyze_y.js "E:/forwork/FishBot/rgbd_dataset_freiburg2_desk/groundtr
 
 `pinNewestKeyFrame=true`、`kFoldMeasuredDepthIntoPointPosition=false`、深度门 10 cm。
 三者都是前几轮用血换来的，改动前先读 §5.4。
+
+### 14.10 第六轮：fr1 回归修好了，尺度偏差被证明是数据层面的（`70ab0fe`、`0463eb6`）
+
+#### 14.10.1 fr1_desk2 回归：不是「调坏了」，是两个开关在 fr1 上本来就是负收益
+
+第五轮末尾把两个只在 fr2 上调出来的行为写成了代码默认值（深度残差硬门 0.3 m 的
+`constexpr`、`gravityPriorEnabled` 默认 `true`），交接 §14.7 要求回归，实测 fr1 掉到
+0.069202（第四轮 0.061737，**-10.7%**）。逐项拆开（633 帧、624 关联对、Release）：
+
+| 配置 | ATE RMSE (m) | RPE 平移 (m) | RPE 旋转 (°) |
+| --- | --- | --- | --- |
+| 第五轮默认（gate 0.3 + 重力开） | 0.069202 | 0.005972 | 0.675 |
+| 只关硬门 | 0.067435 | — | — |
+| 关硬门 + 关重力 | **0.061737** | 0.005735 | 0.591664 |
+| 第四轮工作树 `build/wt-r4`（`b541339`）直跑 | 0.061737 | 0.005735 | 0.591664 |
+
+两者逐位一致 → 环境无漂移，回退完全来自这两个默认值。**注意 §14.4 那次「重力先验中性」
+的 A/B 是无效的**：注入的键没落进 `Optimization:` 段，flag 根本没生效（0.069251 与
+0.069202 的差异是幻觉）。判断这类 A/B 是否真的生效，必须看日志里的
+`GravityPrior: 世界系重力方向 ...` 出现与否，不能只看 ATE 动没动。
+
+fr1 上重力先验为什么有害：日志 `results/probe633_gate0.log` 给出
+`GravityPrior: 世界系重力方向 (-0.228, -0.771, -0.595)，一致性 0.976，用了 19 帧` ——
+一致性 0.976 很高，但方向明显斜（z 分量 0.6）。也就是说「多帧平面法向一致」这个判据
+**检测不出「抽到的是同一块斜面」**，一致性高反而更像系统偏置。
+
+处理：两者都落成配置项、代码默认取关闭侧（`depthOutlierMeters = 0.0`、
+`gravityPriorEnabled = false`），由序列 yaml 显式 opt-in；新增规则 **R-034** 固化
+「序列相关精度参数必须配置化、默认取关闭侧、提交信息必须给两序列数字」。提交 `70ab0fe`。
+
+#### 14.10.2 尺度偏差：fr2 的 4.2% 不在估计器里，在「深度 vs MoCap 真值」之间
+
+给 `sfc_evaluate` 加了 `--similarity` 诊断（默认关闭，规则 **R-035** 固化「验收口径必须
+锁定 SE(3)，放开自由度的变体只能作诊断且必须与验收值同时出现」）。原因是 ATE 用的
+Umeyama 不含尺度，任何整体尺度偏差都会 1:1 进 ATE。
+
+| 序列 | 验收 ATE (m) | 放开尺度 ATE (m) | 最优尺度比 s |
+| --- | --- | --- | --- |
+| fr1_desk2 默认 | 0.061737 | 0.050863 | 1.037422 |
+| fr2_desk 默认 | 0.085455 | 0.037875 | 0.958348 |
+| fr2 关重力 | 0.086874 | 0.042522 | 0.958788 |
+
+fr2 逐 10 s 窗口的 s：0.9538 / 0.9532 / 0.9410 / 0.9412 / 0.9423 / 0.9604 / 0.9674 /
+0.9401 / 0.9566 / 1.0005 —— **全程一致的常数偏小 ~4.5%，不是尺度漂移**；放开尺度后各窗
+ATE 10.8 / 12.0 / 8.7 / 2.0 / 3.4 / 8.5 / 9.1 / 7.1 / 7.2 / 30.5 mm。fr1 逐 6 s 的 s
+是 1.071 / 1.055 / 1.046 / 0.997 / 1.092（窗口噪声大，整体 1.037，**符号与 fr2 相反**）。
+
+**为什么判定是数据层面的量**：全局 BA 的深度残差中位只有 0.011 m（2 m 处约 0.5%，
+`results/probe_fr2_default.log:12`），即地图尺度 ≅ 深度尺度。所以 4.2% 出现在
+「深度数据 vs MoCap 真值」之间，不在「估计 vs 深度」之间。两条序列符号相反也印证
+这不是一个可以写死的增益。
+
+于是 §14.8 的方向 ②「深度尺度自标定」**降级为死路**：代码里在线估一个 s 只会去拟合
+评测口径，换数据集就反号。相应地，fr2 的验收 ATE 天花板被这条数据偏差钉在约
+**0.0379 m**（放开尺度后的形状残差），当前 0.085455 里 55.7% 是这一项。
+
+同时验证了「加深深度权重能把尺度拉回来」不成立：`depthSigmaMeters` 0.005 → 0.002 得
+0.088392、→ 0.02 得 0.103617（RPE 平移反而更好 0.002936 / 0.002724），即深度权重只影响
+逐帧平滑度，不影响整体尺度。
+
+#### 14.10.3 当前口径下的验收数字（第六轮末）
+
+- fr1_desk2：633/633 跟踪、ATE **0.061737**、RPE 平移 0.005735、RPE 旋转 0.591664°（= 第四轮）
+- fr2_desk：2940/2940、2241 关联对、ATE **0.085455**、RPE 平移 0.002662、RPE 旋转 0.317984°
+  （放开尺度诊断值 0.037875，**不进验收**）
+- `ctest --test-dir build/msvc` → 9/9
+
+#### 14.10.4 第六轮之后的排序（替换 §14.8 的 1、2 条）
+
+1. **逐段重力先验常驻**（不变，仍是第一优先）：现在重力只在全局 BA 末尾加一次，
+   漂移已经积累完了。判据仍是 fr2 roll ≤0.5°、y RMS ≤45 mm。便宜的先行实验是
+   收紧现有边的 σ（`gravitySigmaDegrees` 2.0 → 0.5 / 1.0），若能掉 ATE，说明先验
+   权重不足、常驻化有头；若不能，说明问题在「先验只在末尾」而不在权重。
+2. ~~深度尺度自标定~~（见 §14.10.2，死路）。
+3. 闭环召回、前端吞吐、TSDF、补数据集（同 §14.8 3–6）。
+
+#### 14.10.5 本轮新增的坑
+
+- 新测试文件 include 了不存在的 `io/trajectory_types.h` 会让 `[cmake exit] 2`；
+  评测相关的类型只在 `io/trajectory_evaluation.h` 里。
+- `test_trajectory_evaluation.cpp` 加两例后到了 408 行，超 R-012 的 400 行上限，
+  按 R-002 拆成 `test_trajectory_evaluation_similarity.cpp`；CMakeLists.txt 是 CRLF，
+  用 awk 原地插行后必须 `cat -A` 复核 `^M$` 还在。
+- 配置项 A/B 必须确认注入真的落进了目标段：`sed` 匹配失败不会有任何提示。
+
+### 14.11 第七轮：把偏斜法向剔出簇，收紧 σ 才由负转正
+
+#### 14.11.1 问题：簇内 34 帧的法向彼此差 1–2°
+
+§14.10.4 提的「便宜先行实验」是收紧 `gravitySigmaDegrees`。实测（fr2_desk、2241 关联对、
+Release）三档：σ 2.0（基线）→ 0.085455、σ 1.0 → 0.087876、σ 0.5 → 0.113376。**越收越差。**
+
+原因是 20° 的聚类门（`kClusterDot = 0.94`）只保证「大致是同一块面」：显示器背面、
+桌面边缘这类偏斜法向和正对地面的帧会进同一个簇。日志里一致性 0.991 看着很高，但簇内
+实际存在 1–2° 的结构性分布；σ 一收到 1°，这些帧的残差就成了主导项。
+
+#### 14.11.2 实现：以「邻居最多的帧」为种子做迭代精修
+
+`gravity_prior.cpp` 新增 `refineMembers(samples, members, degrees, iterations, minFrames)`：
+
+1. 先在簇里找「在 `degrees` 门内邻居最多」的那一帧当种子；
+2. 以种子方向为基准保留门内帧，重算均值，迭代到成员不再变化（上限 `refineIterations`，默认 4）；
+3. 保留数低于 `minFrames` 时整簇回退——说明这块「面」本来就散，不硬凑方向。
+
+**第一版写的是「剔掉偏离簇均值的帧」，实测一帧都剔不掉**：6 帧干净 + 3 帧斜 8° 时均值
+落在两群中间，于是两群同时超门、一轮剔空、只能整簇回退。真实数据上是同一现象（34 帧
+的簇，均值法剔除 0 帧）。种子法总是收敛到成员最多的那一群，测试
+`RefinesSlantedNormalsOutOfTheObservationSet` 就是按这个场景写的，它先红才逼出种子版。
+
+#### 14.11.3 实测（fr2_desk，2026-12-01，Release）
+
+| 配置 | ATE RMSE (m) | RPE 平移 (m) | RPE 旋转 (°) |
+| --- | --- | --- | --- |
+| 基线（不精修，σ 2.0） | 0.085455 | 0.002662 | 0.317984 |
+| 不精修，σ 1.0 | 0.087876 | — | — |
+| 精修 2.0° + σ 2.0 | 0.086318 | 0.002652 | 0.317917 |
+| **精修 2.0° + σ 1.0** | **0.085026** | 0.002648 | 0.317984 |
+| 精修 3.0° + σ 1.0 | 0.085098 | 0.002659 | 0.318023 |
+
+日志对比（`results/probe_fr2_default.log:9` vs `results/probe_fr2_r6.log:9`）：
+
+- 不精修：`(0.029, -0.869, -0.494)，一致性 0.991，用了 34 帧`
+- 精修 2°：`(-0.022, -0.890, -0.455)，一致性 1.000，用了 8 帧（精修剔除 26 帧，门 2.0°）`
+- 精修 3°：`(-0.015, -0.889, -0.457)，一致性 1.000，用了 13 帧（精修剔除 21 帧，门 3.0°）`
+
+方向随精修门只动了约 4°，ATE 却由负转正 → 决定收益的不是「方向更准」，而是「残差不再
+被 26 帧偏斜法向撑大」，σ 才能真的当权重用。
+
+**精修与 σ 是配对量**：只精修不收紧是 +0.86 mm（微负），只收紧不精修是 +2.42 mm（负），
+两者一起才是 −0.43 mm。这正好是 R-034 要求的形态：进配置、成对写数字、默认取关闭侧。
+`config/tum_freiburg2_desk.yaml` 因此同时写 `gravitySigmaDegrees: 1.0` 与
+`gravityRefineDegrees: 2.0`；fr1_desk2 不动（先验本身在 fr1 上是负收益，仍关闭）。
+
+#### 14.11.4 改动与验证
+
+- `src/mapping/gravity_prior.h`：`GravityPriorBuildConfig::refineDegrees = 2.0`、
+  `refineIterations = 4`；`GravityEstimate::droppedFrames`
+- `src/mapping/gravity_prior.cpp`：`meanDirection` / `refineMembers`；`refineDegrees < 0`
+  抛 `std::invalid_argument`；日志追加「精修剔除 M 帧，门 D°」
+- `src/mapping/global_ba.h` / `global_ba.cpp`：`GlobalBaConfig::gravityRefineDegrees` 透传
+- `src/io/settings.h` / `settings.cpp`：`gravityRefineDegrees`（默认 2.0，`>= 0` 校验）
+- `src/system/module_configs.cpp`：映射到 `globalBa.gravityRefineDegrees`
+- 测试：`GravityPrior.RefinesSlantedNormalsOutOfTheObservationSet` /
+  `KeepsEveryClusterMemberWhenRefinementIsOff` / `RejectsNegativeRefinementGate`、
+  `Settings.LoadsOptionalGravityRefineGate` / `RejectsNegativeGravityRefineGate`、
+  `SystemModuleConfigs.GravityRefineGateReachesGlobalBa`，并把 σ/精修两项断言加进
+  `Settings.SequenceConfigsOptIntoWhatHelpsThem`
+- 回归：fr1_desk2 **0.061737** / 0.005735 / 0.591664°（与第四轮逐位一致，先验关闭故不受影响）；
+  `ctest --test-dir build/msvc` 9/9
+
+#### 14.11.5 下一步：位置问题，不是权重问题
+
+σ 的收益已被榨干（0.43 mm / 0.5%）。先验仍然只在全局 BA 末尾作用一次，而 fr2 的误差是
+整段积累的低频振荡（§14.10.1 的 y 误差逐窗序列），末尾一次约束改不动已经走过的轨迹。
+所以 §14.10.4 第 1 条「逐段常驻」仍是第一优先，且现在有定量依据：**权重已到顶，要改施加位置**。
+
+落地前必须先解决两个结构性约束：
+
+1. `optimization::Optimizer::localBundleAdjustment` **已经**支持 `const GravityPrior*`
+   （`src/optimization/optimizer.h:211`），但 `src/mapping/local_ba.cpp:321` 与
+   `src/mapping/async_local_ba.cpp:124` 都没传；先验的构造（抽样 + 平面提取）是每段重复的
+   成本，常驻化需要缓存上一段的估计而不是每段重建。
+2. `pinNewestKeyFrame = true` 钉住最新帧，局部 BA 无法修正「当前帧」的倾斜——先验喂给
+   局部 BA 只能修正滑窗里的旧帧。若要让当前帧受约束，得考虑位姿图加重力边
+   （`optimizePoseGraph` 目前没有重力边，且只在闭环时调用）。
+

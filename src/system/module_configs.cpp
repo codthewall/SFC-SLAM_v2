@@ -189,6 +189,7 @@ void fillGlobalBaConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.globalBa.solver = makeOptimizerConfig(settings);
   configs.globalBa.gravityPriorEnabled = settings.optimization.gravityPriorEnabled;
   configs.globalBa.gravitySigmaDegrees = settings.optimization.gravitySigmaDegrees;
+  configs.globalBa.gravityRefineDegrees = settings.optimization.gravityRefineDegrees;
   // 迭代次数取「配置值」与「离线下限」的较大者：优化段的 20 次是为逐帧实时性
   // 调的，全局一次跑完没必要跟着省。
   configs.globalBa.solver.maxIterations =

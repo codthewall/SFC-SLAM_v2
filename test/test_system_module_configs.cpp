@@ -64,6 +64,17 @@ TEST(SystemModuleConfigs, DepthOutlierGateReachesEveryOptimizer) {
   EXPECT_DOUBLE_EQ(enabled.globalBa.solver.depthOutlierMeters, 0.45);
 }
 
+TEST(SystemModuleConfigs, GravityRefineGateReachesGlobalBa) {
+  // 精修门与 σ 是一对：σ 收紧只有在偏斜帧被剔出观测集之后才为正收益，漏映射
+  // 会让「配置里写了 1°」实际仍按 2° 加 32 帧偏斜法向跑。
+  io::Settings settings = pipelineSettings();
+  settings.optimization.gravitySigmaDegrees = 1.0;
+  settings.optimization.gravityRefineDegrees = 3.5;
+  const ModuleConfigs configs = makeModuleConfigs(settings);
+  EXPECT_DOUBLE_EQ(configs.globalBa.gravitySigmaDegrees, 1.0);
+  EXPECT_DOUBLE_EQ(configs.globalBa.gravityRefineDegrees, 3.5);
+}
+
 TEST(SystemModuleConfigs, CullingAllowsSingleObservationPoints) {
   const ModuleConfigs configs = configsWithMinObservations(1);
   EXPECT_EQ(configs.culling.minObservationsPerPoint, 1u) << "RGB-D 深度点只挂一个观测也是合法点";
