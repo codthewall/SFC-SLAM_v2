@@ -544,3 +544,64 @@ RMS 2.49 px → 4.40 px，最大 32.79 px → 187.03 px；全局 BA 之后又回
 `src/mapping/local_ba.{h,cpp}` 拆出 capture/apply 并让同步路径复用（行为不变，516 例全绿）；
 `src/system/{system_impl.h,system.cpp,system_frame.cpp,system_mapping.cpp,module_configs.*}` 接线；
 `src/io/settings.{h,cpp}` 与两份 yaml 增加 `LocalMapping.asyncLocalBa`。测试 9 目标全绿。
+
+## 13. 第四轮：鲁棒性止血（P0-1/P0-2/P0-3）与 P1-2/P1-3
+
+对应计划 `docs/aegis/plans/2026-11-30-robustness-and-geometry.md`，执行结果写在那边 §10。
+这里只记**怎么做的、怎么复现、坑在哪**。
+
+### 13.1 交付与提交
+
+| 提交 | 内容 |
+| --- | --- |
+| `6e94e48` | 重定位恢复 + 视差插帧闸门（633/633 跟踪、ATE 0.0712→0.0625、KF 115→106） |
+| `c8323f5` | 纹理塌方时降级阈值重提（desk2 触发 8 帧、精度不变） |
+| `bff2e96` | 金字塔两阶段匹配（默认关闭：全量 ATE 0.0625→0.0855） |
+| `bbe98d2` | 匹配阶段独立成 `matching.{h,cpp}`、会话测试按子主题拆分 |
+
+### 13.2 三个新配置（都可选，缺省即旧行为）
+
+```yaml
+ORBExtractor:
+  relaxedFAST: 12          # 上一帧特征 < 0.5×nFeatures 时改用这个阈值
+Tracking:
+  keyFrameMinParallaxDeg: 2.0   # 0 = 关闭视差闸门
+  localMapKeyFrames: 10          # 0 = 只用参考帧自己的点
+```
+
+### 13.3 关键实现位置
+
+- 重定位：`src/tracking/relocalizer.{h,cpp}`（全 KF 描述子拍平成一张表 → BFMatcher 双向最近邻 →
+  Lowe 0.80 + maxHammingDistance → PnP RANSAC → 内点 ≥30 / 比例 ≥0.5 / 与次优比 ≥1.3×）。
+  会话层 `tracking_session.cpp`：连续失败达 `relocalizeAfterConsecutiveFailures`(2) 先试重定位，
+  LOST 态每帧再试；成功后 `system_frame.cpp` 把 `currentKeyFrame` 切到认回的那一帧并 `motionModel.reset()`。
+- 关键帧判据：分母 `TrackResult::referenceVisibleCount`（只数参考帧自己投影进图内的点），
+  视差 `TrackResult::medianParallaxDeg`（对应点对两条视线的夹角中位数），闸门在
+  `keyframe_decision.cpp` decide() 的 c4，`forcedByInterval` 与 emergency 均豁免。
+- 匹配阶段：`src/tracking/matching.cpp` 的 `collectProposals`（阶段一）/`assignProposals`（阶段二）。
+
+### 13.4 复现命令
+
+```bash
+cmd /c build\tmp_build.bat            # Debug
+cmd /c build\tmp_build_release.bat    # Release
+ctest --test-dir build/msvc           # 9/9 全绿，22–30 s
+bash build/probe633.sh <名字> '<sed>' # 全量 633 帧 + 评测
+bash scripts/bench.sh round4          # 多序列，缺数据集自动跳过
+```
+
+### 13.5 坑
+
+- 测「跟踪比例」时不要拿局部地图候选数当分母：候选含共视邻居（700–1500），内点只有 100–300，
+  比值恒 0.1–0.3，会让 c2 永远判「变弱」，KF 从 115 炸到 314、ATE 0.496。
+- `TaskInput.map` 在 `test/tracker_fixture.h::makeTrackInput` 里**不设**：重定位用例必须自己写
+  `input.map = &map`，否则永远拿到「重定位未认回：缺少地图」。
+- `std::stable_sort` 排含 `Eigen::Mat4` 的结构体会触发 MSVC `aligned_storage` 扩展对齐断言，
+  改排下标（`relocalizer.cpp`）；`stable_sort` 也不能对 `const&` 容器调用（`matching.cpp`）。
+- 测试里取 `std::get_if` 指针前必须先把 variant 落到具名变量，否则指针指向已销毁的临时对象。
+- MSYS 路径写进 YAML 会被 Windows exe 拒：`scripts/bench.sh` 里有 `to_windows_path`。
+
+### 13.6 现在的数字（一行）
+
+633/633 跟踪、105 KF、54898 点、ATE 0.062528 / 中位 0.055260 / 最大 0.139640、
+RPE 0.013226 / 0.591664°、wall 46 s（含全局 BA）。
