@@ -47,6 +47,12 @@ struct GlobalBaConfig {
   std::size_t minKeyFrames = 8;
   /// 一个地图点至少要有的观测数；只有 1 次观测的点没有重投影约束，只靠深度边。
   std::size_t minObservationsPerPoint = 2;
+  /// 是否装配重力/平面先验（倾斜漂移的唯一绝对参考）。
+  bool gravityPriorEnabled = true;
+  /// 平面法向与重力方向的允许偏差（1σ，度）。
+  double gravitySigmaDegrees = 2.0;
+  /// 各帧平面法向的一致性下限（0–1）；低于它放弃整条先验。
+  double gravityMinAgreement = 0.8;
   /// 求解参数（迭代次数、Huber 阈值、深度 σ 都在这里）。
   optimization::OptimizerConfig solver;
 };

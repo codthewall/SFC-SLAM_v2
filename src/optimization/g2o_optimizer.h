@@ -49,7 +49,8 @@ class G2oOptimizer final : public Optimizer {
   [[nodiscard]] BaOutcome localBundleAdjustment(
       const camera::Camera& camera, const std::vector<BaFrame>& frames,
       const std::vector<BaPoint>& points,
-      const std::vector<BaObservation>& observations) const override;
+      const std::vector<BaObservation>& observations,
+      const GravityPrior* gravity = nullptr) const override;
 
  private:
   OptimizerConfig mConfig;

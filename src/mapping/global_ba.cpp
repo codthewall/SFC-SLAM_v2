@@ -9,6 +9,8 @@
 
 #include "mapping/global_ba.h"
 
+#include "mapping/gravity_prior.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -420,8 +422,21 @@ GlobalBaOutcome refineGlobally(map::Map& map, const camera::Camera& camera,
     return report;
   }
 
+  // 重力/平面先验：重投影残差对整图相似变换不敏感，roll/pitch 的整体倾斜只能靠
+  // 「桌面法向必须竖直」这条绝对参考压住。估计失败时静默退化为纯 BA。
+  std::optional<optimization::GravityPrior> gravity;
+  if (config.gravityPriorEnabled) {
+    GravityPriorBuildConfig buildConfig;
+    buildConfig.sigmaDegrees = config.gravitySigmaDegrees;
+    buildConfig.minAgreement = config.gravityMinAgreement;
+    if (std::optional<GravityEstimate> estimate = buildGravityPrior(frames, buildConfig)) {
+      gravity = estimate->prior;
+    }
+  }
+
   const optimization::BaOutcome outcome =
-      optimizer.localBundleAdjustment(camera, input.frames, input.points, input.observations);
+      optimizer.localBundleAdjustment(camera, input.frames, input.points, input.observations,
+                                      gravity.has_value() ? &*gravity : nullptr);
   if (const auto* error = std::get_if<optimization::OptimizationError>(&outcome)) {
     return *error;
   }

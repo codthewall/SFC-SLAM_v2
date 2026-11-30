@@ -289,7 +289,8 @@ TEST(GlobalBa, KeepsMapWhenChi2DoesNotImprove) {
     [[nodiscard]] optimization::BaOutcome localBundleAdjustment(
         const camera::Camera& camera, const std::vector<optimization::BaFrame>& frames,
         const std::vector<optimization::BaPoint>& points,
-        const std::vector<optimization::BaObservation>& observations) const override {
+        const std::vector<optimization::BaObservation>& observations,
+      const optimization::GravityPrior* /*gravity*/) const override {
       (void)camera;
       (void)observations;
       optimization::OptimizationResult result;
@@ -367,7 +368,8 @@ class FrozenOptimizer final : public optimization::Optimizer {
   [[nodiscard]] optimization::BaOutcome localBundleAdjustment(
       const camera::Camera& camera, const std::vector<optimization::BaFrame>& frames,
       const std::vector<optimization::BaPoint>& points,
-      const std::vector<optimization::BaObservation>& observations) const override {
+      const std::vector<optimization::BaObservation>& observations,
+      const optimization::GravityPrior* /*gravity*/) const override {
     (void)camera;
     (void)observations;
     optimization::OptimizationResult result;

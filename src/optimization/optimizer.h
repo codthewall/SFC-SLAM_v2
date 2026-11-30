@@ -105,6 +105,19 @@ struct PosePrior {
   double rotationSigmaDeg = 1.0;                  ///< 旋转允许偏差（1σ，度，各轴）
 };
 
+/// 一个关键帧的平面量测：相机系下指向相机的单位法向。
+struct GravityPriorObservation {
+  std::size_t frameIndex = 0;                       ///< 对应 frames 里的下标
+  Eigen::Vector3d normalCamera = Eigen::Vector3d::UnitY();  ///< 相机系单位法向
+};
+
+/// 重力先验：世界系重力方向 + 每帧的平面量测。
+struct GravityPrior {
+  Eigen::Vector3d worldDirection = Eigen::Vector3d::UnitY();  ///< 世界系单位向量
+  double sigmaDegrees = 2.0;  ///< 平面法向与重力方向允许的偏差（1σ，度）
+  std::vector<GravityPriorObservation> observations;
+};
+
 /// BA 中的一帧：位姿初值 + 是否固定（固定帧只提供约束，不被更新）。
 struct BaFrame {  utils::Mat4 pose = utils::identityTransform();
   bool fixed = false;
@@ -176,12 +189,14 @@ class Optimizer {
    * @param frames 参与的帧，`fixed` 为真的帧位姿保持不变。
    * @param points 参与的地图点，`fixed` 为真的点位置保持不变。
    * @param observations 观测集合；索引越界视为输入错误。
+   * @param gravity 重力先验；为空表示不加平面/重力约束（默认）。
    * @return 优化结果（含优化后的位姿与点位置），或带原因的错误。
    */
   [[nodiscard]] virtual BaOutcome localBundleAdjustment(
       const camera::Camera& camera, const std::vector<BaFrame>& frames,
       const std::vector<BaPoint>& points,
-      const std::vector<BaObservation>& observations) const = 0;
+      const std::vector<BaObservation>& observations,
+      const GravityPrior* gravity = nullptr) const = 0;
 };
 
 /// 校验配置是否合法，返回空字符串表示通过。

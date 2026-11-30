@@ -243,6 +243,10 @@ struct OptimizationSettings {
   double depthSigmaMeters = 0.005;
   /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
   double depthHuberMeters = 0.05;
+  /// 全局 BA 是否装配重力/平面先验（倾斜漂移的唯一绝对参考）。
+  bool gravityPriorEnabled = true;
+  /// 平面法向与重力方向的允许偏差（1σ，度）。
+  double gravitySigmaDegrees = 2.0;
 };
 
 /**

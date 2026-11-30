@@ -13,6 +13,8 @@
 
 #include "optimization/g2o_optimizer.h"
 
+#include "optimization/gravity_edge.h"
+
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -316,7 +318,8 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
 
 BaOutcome G2oOptimizer::localBundleAdjustment(
     const camera::Camera& camera, const std::vector<BaFrame>& frames,
-    const std::vector<BaPoint>& points, const std::vector<BaObservation>& observations) const {
+    const std::vector<BaPoint>& points, const std::vector<BaObservation>& observations,
+    const GravityPrior* gravity) const {
   if (frames.empty()) {
     return OptimizationError{OptimizationErrorCode::kInvalidInput, "BA 没有参与帧"};
   }
@@ -356,6 +359,28 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
     vertex->setFixed(points[index].fixed);
     optimizer.addVertex(vertex);
     pointVertices.push_back(vertex);
+  }
+
+  // 重力/平面先验：每帧一条 2 自由度一元边（世界系法向应与重力方向一致）。
+  // 重投影残差对整图相似变换不敏感，倾斜漂移只能靠这条绝对参考压住。
+  if (gravity != nullptr && !gravity->observations.empty()) {
+    for (const GravityPriorObservation& observation : gravity->observations) {
+      if (observation.frameIndex >= frameVertices.size()) {
+        return OptimizationError{OptimizationErrorCode::kInvalidInput,
+                                 "重力先验引用了不存在的帧下标"};
+      }
+      const double norm = observation.normalCamera.norm();
+      if (!(norm > 1e-9)) {
+        return OptimizationError{OptimizationErrorCode::kInvalidInput,
+                                 "重力先验的平面法向是零向量"};
+      }
+      auto* edge = new GravityDirectionEdge();
+      edge->setVertex(0, frameVertices[observation.frameIndex]);
+      edge->setMeasurement(observation.normalCamera / norm);
+      edge->setGravityDirection(gravity->worldDirection, gravity->sigmaDegrees);
+      edge->setInformation(Eigen::Matrix2d::Identity());
+      optimizer.addEdge(edge);
+    }
   }
 
   std::size_t skipped = 0;

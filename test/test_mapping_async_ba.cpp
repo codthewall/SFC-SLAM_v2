@@ -54,7 +54,8 @@ class GatedOptimizer final : public optimization::Optimizer {
   [[nodiscard]] BaOutcome localBundleAdjustment(
       const camera::Camera& camera, const std::vector<optimization::BaFrame>& frames,
       const std::vector<optimization::BaPoint>& points,
-      const std::vector<optimization::BaObservation>& observations) const override {
+      const std::vector<optimization::BaObservation>& observations,
+      const optimization::GravityPrior* /*gravity*/) const override {
     {
       std::unique_lock<std::mutex> lock(mMutex);
       ++mStarted;
@@ -107,7 +108,8 @@ class FailingOptimizer final : public optimization::Optimizer {
   [[nodiscard]] BaOutcome localBundleAdjustment(
       const camera::Camera&, const std::vector<optimization::BaFrame>&,
       const std::vector<optimization::BaPoint>&,
-      const std::vector<optimization::BaObservation>&) const override {
+      const std::vector<optimization::BaObservation>&,
+      const optimization::GravityPrior*) const override {
     return optimization::OptimizationError{OptimizationErrorCode::kSolverFailure,
                                            "假优化器：故意失败"};
   }

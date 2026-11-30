@@ -187,6 +187,8 @@ add_library(sfc_mapping
   src/mapping/local_mapper.cpp
   src/mapping/loop_closure.cpp
   src/mapping/loop_detector.cpp
+  src/mapping/plane_extractor.cpp
+  src/mapping/gravity_prior.cpp
   src/mapping/triangulation.cpp
 )
 target_link_libraries(sfc_mapping PUBLIC
@@ -316,6 +318,7 @@ sfc_add_test(system
 #   triangulation  → 几何还原 / 拒绝关卡
 #   local_mapper   → 主路径 / 失败分类 / 配置面
 sfc_add_test(mapping
+  test/test_mapping_gravity.cpp
   test/test_triangulation.cpp
   test/test_triangulation_rejection.cpp
   test/test_local_mapper.cpp

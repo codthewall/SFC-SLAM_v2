@@ -40,7 +40,8 @@ class RecordingOptimizer final : public optimization::Optimizer {
   [[nodiscard]] optimization::BaOutcome localBundleAdjustment(
       const camera::Camera&, const std::vector<optimization::BaFrame>&,
       const std::vector<optimization::BaPoint>&,
-      const std::vector<optimization::BaObservation>&) const override {
+      const std::vector<optimization::BaObservation>&,
+      const optimization::GravityPrior*) const override {
     return optimization::OptimizationError{optimization::OptimizationErrorCode::kTooFewPoints,
                                            "记录型优化器不实现局部 BA"};
   }
