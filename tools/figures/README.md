@@ -1,0 +1,33 @@
+# 结果图与对比图
+
+本机 python 是 Store 占位符（退出码 9009）、没有 matplotlib，所以出图走
+「Node 备数据 → PowerShell + System.Drawing 画 PNG」两段式，不引入新依赖。
+
+## 一条命令复现
+
+```bash
+GT=/e/forwork/FishBot/rgbd_dataset_freiburg1_desk2/rgbd_dataset_freiburg1_desk2/groundtruth.txt
+TRAJ=results/probe633_final_b.txt          # 或 scripts/bench.sh 产出的 results/bench_<tag>_<序列>.txt
+
+node tools/figures/plot_traj_data.js    "$GT" "$TRAJ" build/fig1   # 对齐后的 gt/est/err CSV
+node tools/figures/plot_compare_data.js "$GT" "$TRAJ" build/fig1   # 累积里程/直方图/双视图 CSV
+
+powershell -NoProfile -File tools/figures/render_result.ps1  -Prefix build/fig1 -Out results/fig_result.png
+powershell -NoProfile -File tools/figures/render_compare.ps1 -Prefix build/fig1 -Out results/fig_compare.png
+```
+
+`build/` 是被忽略的中间目录，CSV 一律写到那里；PNG 写到 `results/`。
+
+## 两张图各自回答什么
+
+| 文件 | 内容 | 用途 |
+| --- | --- | --- |
+| `results/fig_result.png` | 单图结果：按时间着色的估计轨迹、逐帧误差、分段耗时占比 | 汇报「现在跑到什么程度」 |
+| `results/fig_compare.png` | 与真值对比：俯视叠加、侧视叠加、逐帧 ATE、累积里程、误差分布 | 汇报「和官方真值差在哪」 |
+
+## 数据口径
+
+- 对齐：Horn 四元数法，只用时间戳关联成功（`|Δt| ≤ 0.02 s`）的采样点，**不估尺度**（TUM 约定）。
+- 误差：逐帧绝对位置误差（ATE），与 `sfc_evaluate` 同一套关联语义；RMSE/中位/p95/最大取自同一组数。
+- 累积里程：估计与真值各自累加相邻采样点距离，比值 >1 说明轨迹被高频抖动拉长。
+- 分段耗时：从运行日志 `System: 分段耗时合计` 块手工取数，改渲染脚本里的 `$stages` 数组即可更新。

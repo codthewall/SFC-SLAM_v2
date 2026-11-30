@@ -297,3 +297,38 @@ ctest --test-dir build/msvc          # 9 目标 / 545 例
 3. **多序列**：把 fr1_desk / fr1_room / fr2_xyz / fr3_office 下载到
    `SFC_DATASET_ROOT`，`scripts/bench.sh` 一条命令即可补全 G3 的验收，并检验
    P0-2 的 105 KF 是否只在 desk2 这种近平面场景偏高。
+
+### 10.8 结果图与真值对比图
+
+本机没有 matplotlib（python 是 Store 占位符），出图沿用仓库既有做法：
+Node 备数据 → PowerShell + `System.Drawing` 画 PNG，不引新依赖。脚本已从 `build/`
+（被 gitignore）迁到 `tools/figures/`，可复现。
+
+| 文件 | 内容 |
+| --- | --- |
+| `results/fig_result.png` | 单图结果：按时间着色的估计轨迹（俯视 X-Z）、逐帧误差、分段耗时占比 |
+| `results/fig_compare.png` | 与真值对比：俯视叠加、侧视叠加、逐帧 ATE、累积里程、误差分布直方图 |
+
+复现：
+
+```bash
+GT=/e/forwork/FishBot/rgbd_dataset_freiburg1_desk2/rgbd_dataset_freiburg1_desk2/groundtruth.txt
+node tools/figures/plot_traj_data.js    "$GT" results/probe633_final_b.txt build/fig1
+node tools/figures/plot_compare_data.js "$GT" results/probe633_final_b.txt build/fig1
+powershell -NoProfile -File tools/figures/render_result.ps1  -Prefix build/fig1 \
+    -Log results/probe633_final_b.log -Out results/fig_result.png
+powershell -NoProfile -File tools/figures/render_compare.ps1 -Prefix build/fig1 -Out results/fig_compare.png
+```
+
+图里读得出来的三件事（与 §10.1、§10.4 一致）：
+
+1. **误差分布集中在 40–80 mm**：632 帧里 40–70 mm 占 351 帧，>100 mm 只有 111 帧，
+   没有长尾爆点——误差是均匀的结构漂移，不是个别帧崩。
+2. **累积里程 12.17 m vs 真值 9.92 m（×1.226）**：估计轨迹把抖动算成了位移。
+   位移差随时间线性增长，说明是持续的逐帧噪声，而非某一段跟丢。
+3. **分段耗时 45.7 s**：track 33.8% + local BA 25.3% + extract 23.8% + io 14.2%。
+   要够到 §1 的 30 fps（≤21 s），三项必须一起降；单一优化最多拿回 1/3。
+
+口径说明：对齐用 Horn 四元数法、只用时间戳关联成功（`|Δt| ≤ 0.02 s`）的采样、
+**不估尺度**（TUM 约定），与 `sfc_evaluate` 的关联语义一致；因此图里的 62.57 mm
+与 §10.1 表里的 62.57 mm 同源，不是另算一套。
