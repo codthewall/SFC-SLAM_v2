@@ -1,7 +1,7 @@
 ---
 schema: 1
 language: cpp
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 代码约束规则
@@ -20,6 +20,7 @@ updated: 2026-11-29
 - R-003 · MUST · 每个模块一个目录，头文件与实现文件同目录；模块对外只暴露抽象接口头文件，实现细节用内部命名空间或 pimpl 隔离。
 - R-004 · MUST · 第三方依赖统一用 vcpkg manifest（vcpkg.json）声明，不向仓库提交 vendor 源码。
 - R-005 · SHOULD · 顶层只保留 src / test / config / docs / tools 几类目录。`tools/` 放不进入任何库的独立可执行工具源码（如 `tools/evaluate_trajectory.cpp` → `sfc_evaluate`），它们不属于某个模块、也不该被模块反向依赖；新增其它平行目录要说明理由。
+- R-033 · SHOULD · 离线工具与出图脚本放 tools/：C++ 工具直接放 tools/<tool>.cpp 并在 CMakeLists 里建 sfc_<tool> 目标；出图脚本放 tools/figures/，同一张图按「Node 备数据 → PowerShell 出 PNG」两段式，脚本只依赖 Node 与 System.Drawing（本机没有可用的 python/matplotlib）。渲染脚本必须 ASCII-only——PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 解码并吞掉引号。
 
 ## 3. 命名
 
@@ -84,3 +85,4 @@ frozen: []
 - 2026-11-29 v8 · 新增 R-030 · MUST · RGB-D 建点与剔除按「深度优先」语义，三处门槛必须分开配置，禁止共用一个值：(a) 建点走 `LocalMapperConfig::useMeasuredDepth`（默认 true）——用主帧实测深度反投影直接建点，只写一条观测；三角化仅在单目配置下使用，深度洞记进 `TriangulationSummary::skippedWithoutDepth`，不做回落（回落分支拿不到 seed，永远建不出点，是死路）。(b) 剔除侧 `LocalCullingConfig::minObservationsPerPoint` 允许 1（`LocalMapping.minObservations` 默认 1），只有观测归零才是死点。(c) BA 侧 `LocalBaConfig::minObservationsPerPoint` 仍为 2（`kMinimumBaObservations`），单观测点沿射线无约束不能进 BA。(d) 建点路径必须有单测覆盖（`test/test_mapping_depth_points.cpp`、`test/test_system_module_configs.cpp`），三角化相关的既有测试用 `test::triangulationOnlyConfig()` 显式关掉深度直建。（第 8 节 自测与验证）｜local_mapper 的三角化种子本就来自主帧实测深度，深度洞必然 kNoSeed，所谓「回落三角化」是不存在的分支；RGB-D 深度点只有一条观测，剔除门槛若按单目取 2 会把首次局部建图的 695 个合法点全删掉。
 - 2026-11-29 v9 · 新增 R-031 · MUST · 以下四处是实现「长序列不丢跟踪」的不可回退点，任何一处要改都必须先跑全量序列证明不退化（跟踪成功帧数、LOST、ATE）：(a) 跟踪必须投影局部地图——参考关键帧自身观测 + `map.bestCovisibilityKeyFrames(reference, localMapKeyFrames)` 邻居的观测，按地图点去重、同点优先参考帧的描述子（`src/tracking/local_map.cpp::collectCandidateMapPoints`）；只投影参考帧会让参考帧一换、可用点腰斩。(b) 关键帧判定必须同时有绝对内点门槛与紧急插入通道：`inlierCount < minInlierCount`(20) 直接判 `kTooFewInliers`（不用比例）；`trackedRatio < emergencyTrackedRatio`(0.25) 且 `inlierCount >= minInlierCount` 且 `framesSinceLastKeyFrame > 0` 时走 `kAcceptedEmergency`，不受 `minFramesBetweenKeyFrames` 约束，`localMappingIdle` 为假时报 `kMappingBusy`。(c) PnP 求解一律 `useExtrinsicGuess=false`（`SOLVEPNP_ITERATIVE` + RANSAC 必须在全空间找一致集），恒速预测的位姿只用于投影取候选，不进求解器。(d) 匹配用固定半径 `searchRadiusPixels`(20px) + 硬阈值 `maxHammingDistance`(64)，不要为了「多找回点」放宽阈值——实测放宽到 100 会让错误匹配抢占 `used[]`，轨迹反而更差。（第 8 节 自测与验证）｜这四处都在本会话被实测为「去掉就回到 LOST」：只投影参考帧在换参考帧时可用点从 946 腰斩到 253；缺紧急插帧通道时崩塌后连插帧理由都没有；PnP 带外参初值让 RANSAC 围着预测找一致集。
 - 2026-11-29 v10 · 新增 R-032 · MUST · 评测器（ATE 的 SE(3) 对齐、RPE）必须用「带真实转角」的合成轨迹对拍：构造估计 = T_offset * 真值，断言对齐后 ATE 归零且恢复的旋转等于 T_offset 的转置。纯平移偏移下 U=V=I，把旋转写成转置（V S U^T 与 U S V^T）在残差上完全看不出来——desk2 全量 ATE 因此被虚高 5.6 倍（0.1049 m 报成 0.5863 m），直到 2026-11-29 才发现。（第 8 节 自测与验证）｜Umeyama 对齐的旋转被写成转置，纯平移对拍测不出来；修好 src/io/trajectory_evaluation.cpp 的 R = U S V^T 并补 test_trajectory_evaluation.cpp 的 AlignmentRecoversKnownRotationOffset 用例，把这个盲区写进规矩。
+- 2026-11-30 v11 · 新增 R-033 · SHOULD · 离线工具与出图脚本放 tools/：C++ 工具直接放 tools/<tool>.cpp 并在 CMakeLists 里建 sfc_<tool> 目标；出图脚本放 tools/figures/，同一张图按「Node 备数据 → PowerShell 出 PNG」两段式，脚本只依赖 Node 与 System.Drawing（本机没有可用的 python/matplotlib）。渲染脚本必须 ASCII-only——PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 解码并吞掉引号。（第 2 节 文件与目录）｜本轮新增 sfc_dense_map 与三个出图脚本，把「工具放哪、脚本怎么写、为什么必须 ASCII」固化下来

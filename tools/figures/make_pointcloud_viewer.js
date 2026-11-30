@@ -1,18 +1,18 @@
 // Build a self-contained HTML point-cloud viewer from the CSV written by sfc_dense_map.
-// Usage: node tools/figures/make_pointcloud_viewer.js <points.csv> <out.html> ["title"]
+// Usage: node tools/figures/make_pointcloud_viewer.js <points.csv> <out.html> ["title"] [stride]
 // No dependencies: coordinates go in as base64 Float32, colours as base64 Uint8,
 // and the page renders with a plain 2D canvas (rotate = drag, zoom = wheel).
 'use strict';
 
 const fs = require('fs');
 
-function parseCsv(path) {
+function parseCsv(path, stride) {
   const lines = fs.readFileSync(path, 'utf8').split(/\r?\n/);
   const xs = [];
   const ys = [];
   const zs = [];
   const rgb = [];
-  for (let index = 1; index < lines.length; index++) {
+  for (let index = 1; index < lines.length; index += stride) {
     const line = lines[index];
     if (!line) continue;
     const parts = line.split(',');
@@ -25,14 +25,15 @@ function parseCsv(path) {
   return { xs, ys, zs, rgb };
 }
 
-const [, , csvPath, outPath, titleRaw] = process.argv;
+const [, , csvPath, outPath, titleRaw, strideRaw] = process.argv;
+const stride = Math.max(1, Number(strideRaw) || 1);
 if (!csvPath || !outPath) {
   console.error('用法：node tools/figures/make_pointcloud_viewer.js <points.csv> <out.html> ["标题"]');
   process.exit(1);
 }
 const title = titleRaw || 'SFC-SLAM_v2 稠密点云';
 
-const { xs, ys, zs, rgb } = parseCsv(csvPath);
+const { xs, ys, zs, rgb } = parseCsv(csvPath, stride);
 if (xs.length === 0) {
   console.error('CSV 里没有点');
   process.exit(1);
