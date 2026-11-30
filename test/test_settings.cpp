@@ -243,6 +243,21 @@ TEST(Settings, RejectsNegativeGravityRefineGate) {
   EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
 }
 
+TEST(Settings, LoadsOptionalLocalBaGravitySwitches) {
+  // 两个开关都是序列相关的 gauge 选择，必须能从配置改；默认必须关。
+  const Settings defaults = loadOk(std::string(kValidConfig));
+  EXPECT_FALSE(defaults.optimization.localBaGravityPriorEnabled);
+  EXPECT_FALSE(defaults.optimization.localBaPinOldestKeyFrame);
+
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "  verbose: false",
+                  "  localBaGravityPriorEnabled: true\n  localBaPinOldestKeyFrame: true\n"
+                  "  verbose: false");
+  const Settings settings = loadOk(injected);
+  EXPECT_TRUE(settings.optimization.localBaGravityPriorEnabled);
+  EXPECT_TRUE(settings.optimization.localBaPinOldestKeyFrame);
+}
+
 TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {
   // 仓库自带的两份序列配置代表了「同一份代码、两套取舍」：
   // fr2_desk 打开深度硬门与重力先验（实测各 −1~6%），fr1_desk2 保持关闭。
@@ -263,10 +278,16 @@ TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {
   EXPECT_TRUE(fr2.optimization.gravityPriorEnabled);
   EXPECT_DOUBLE_EQ(fr2.optimization.gravitySigmaDegrees, 1.0);
   EXPECT_DOUBLE_EQ(fr2.optimization.gravityRefineDegrees, 2.0);
+  // 局部 BA 侧的 gauge 取舍同样按序列：fr2 钉最老帧 + 挂重力边（0.0850 → 0.0803），
+  // fr1 两样都关（只钉最老帧时 0.0617 → 0.0903，纯负）。
+  EXPECT_TRUE(fr2.optimization.localBaPinOldestKeyFrame);
+  EXPECT_TRUE(fr2.optimization.localBaGravityPriorEnabled);
 
   const Settings fr1 = loadPath(std::string(SFC_SOURCE_DIR) + "/config/tum_freiburg1_desk2.yaml");
   EXPECT_DOUBLE_EQ(fr1.optimization.depthOutlierMeters, 0.0);
   EXPECT_FALSE(fr1.optimization.gravityPriorEnabled);
+  EXPECT_FALSE(fr1.optimization.localBaPinOldestKeyFrame);
+  EXPECT_FALSE(fr1.optimization.localBaGravityPriorEnabled);
 }
 
 TEST(Settings, RejectsNegativeDepthOutlierMeters) {

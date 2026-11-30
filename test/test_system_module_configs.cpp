@@ -75,6 +75,19 @@ TEST(SystemModuleConfigs, GravityRefineGateReachesGlobalBa) {
   EXPECT_DOUBLE_EQ(configs.globalBa.gravityRefineDegrees, 3.5);
 }
 
+TEST(SystemModuleConfigs, LocalBaGravitySwitchesReachLocalBa) {
+  // 局部 BA 的两个 gauge 开关只在 fr2 上为正收益（0.0850 → 0.0803），fr1 上钉最老帧
+  // 是纯负（0.0617 → 0.0903）。漏映射会让「配置里写了」变成静默默认值。
+  io::Settings settings = pipelineSettings();
+  settings.optimization.localBaGravityPriorEnabled = true;
+  settings.optimization.localBaPinOldestKeyFrame = true;
+  settings.optimization.gravitySigmaDegrees = 1.0;
+  const ModuleConfigs configs = makeModuleConfigs(settings);
+  EXPECT_TRUE(configs.localBa.gravityPriorEnabled);
+  EXPECT_TRUE(configs.localBa.pinOldestKeyFrame);
+  EXPECT_DOUBLE_EQ(configs.localBa.gravitySigmaDegrees, 1.0) << "σ 与全局 BA 共用同一组字段";
+}
+
 TEST(SystemModuleConfigs, CullingAllowsSingleObservationPoints) {
   const ModuleConfigs configs = configsWithMinObservations(1);
   EXPECT_EQ(configs.culling.minObservationsPerPoint, 1u) << "RGB-D 深度点只挂一个观测也是合法点";

@@ -270,6 +270,23 @@ struct OptimizationSettings {
   /// 20° 的聚类门只保证「大致是同一块面」，fr2_desk 上 34 帧的簇收紧到 2° 后
   /// 只剩 8 帧；正是这几帧之外的法向让收紧 σ 变成负收益。
   double gravityRefineDegrees = 2.0;
+  /**
+   * @brief 是否把重力先验挂到每次局部 BA 上（`globalBa` 之外的第二处）。
+   *
+   * 默认关闭。全局 BA 只在最后或闭环后跑一次，而 fr2_desk 的 roll/pitch 是 25 s 周期的
+   * 振荡：两次全局 BA 之间倾斜已经写进地图并传给后续帧。开这个开关是让同一条先验在
+   * 倾斜形成时就参与约束。σ 与精修门沿用 `gravitySigmaDegrees` / `gravityRefineDegrees`。
+   */
+  bool localBaGravityPriorEnabled = false;
+  /**
+   * @brief 局部 BA 钉住窗口最老的一帧（默认钉最新帧）。
+   *
+   * 默认关闭。钉最新帧时当前帧改不了，重力边只能作用在更早的帧上，结果是「每帧更稳
+   * 但整段被拉开」：fr2_desk 上只开 `localBaGravityPriorEnabled` 时 ATE 0.0850→0.0921
+   * （RPE 平移反而 0.00265→0.00240）。钉最老帧把 gauge 移到窗口起点、放出当前帧，
+   * 才有机会让先验作用在真正要改的那一帧上——两者必须成对评估。
+   */
+  bool localBaPinOldestKeyFrame = false;
 };
 
 /**

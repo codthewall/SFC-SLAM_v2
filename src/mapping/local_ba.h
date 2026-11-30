@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -42,6 +43,35 @@ struct LocalBaConfig {
   /// 从 14 涨到 20）。想让最新帧参与优化，前提是先给地图点加深度先验或加
   /// gauge prior，否则只能钉住。
   bool pinNewestKeyFrame = true;
+  /**
+   * @brief 改成钉住窗口里**最老**的一帧。
+   *
+   * 钉最新帧时整窗都不许动，当前帧的姿态无论偏多少都改不了：地图与当前帧之间的
+   * 差只能靠下一帧重新观测来「追」。钉最老帧则相反——最老帧已经和地图其余部分
+   * 咬合好了，把它当锚点后当前帧可以自由修正，重力边也才能作用在真正要改的那一帧上。
+   *
+   * 默认关闭：它改变的是 gauge 落点，必须和有绝对参考（重力先验）一起评估。
+   */
+  bool pinOldestKeyFrame = false;
+  /**
+   * @brief 是否在局部 BA 里装重力先验边。
+   *
+   * 全局 BA 只在最后（或闭环后）跑一次，fr2_desk 上 roll/pitch 的 0.8–1.0° 倾斜是
+   * 25 s 周期的振荡：两次全局 BA 之间，倾斜已经被写进地图并传给后续帧。把同一条
+   * 先验挂到每次局部 BA 上，才能在倾斜形成时就压住它。
+   *
+   * 默认关闭。先验只在窗口内自由帧上装边（被钉住的最新帧没有变量，装上去只是常数），
+   * 帧数少于 `gravityMinFrames` 或平面/一致性不合格时不装，行为退回到没有先验的局部 BA。
+   */
+  bool gravityPriorEnabled = false;
+  /// 局部 BA 重力边的 σ（度）。取值依据见 `GravityPriorBuildConfig::sigmaDegrees`。
+  double gravitySigmaDegrees = 2.0;
+  /// 局部 BA 重力先验的聚类精修门（度，0 表示不精修）。
+  double gravityRefineDegrees = 2.0;
+  /// 每隔多少个窗口帧抽一帧做平面提取。窗口只有十来个帧，取 1 更稳、取 2 更快。
+  std::size_t gravityFrameStride = 2;
+  /// 至少要有这么多帧给出可用平面才装先验；不足时退回无先验的局部 BA。
+  std::size_t gravityMinFrames = 5;
 };
 
 /// 窗口里的一个关键帧：`fixed` 为真表示只提供观测、位姿不动。
@@ -128,6 +158,14 @@ struct LocalBaSnapshot {
   std::size_t droppedUnderConstrainedPoints = 0;
   /// 相机模型（属于地图外部、生命周期比快照长）；后台线程求解时要用它。
   const camera::Camera* camera = nullptr;
+  /**
+   * @brief 本次局部 BA 使用的重力先验；没装先验时为空。
+   *
+   * 先验在这里装配而不是求解时现算：装配在主线程（可以读地图与深度图），求解在
+   * 后台线程只碰这份副本。观测里的帧下标对应 `frames`，因此只用窗口里靠前的自由帧
+   * （固定帧在 `frames` 末尾，装上去也只会得到常数残差）。
+   */
+  std::optional<optimization::GravityPrior> gravity;
 };
 
 /// 快照装配结果：成功给出快照，失败给出原因。

@@ -18,6 +18,7 @@ using mapping::LocalBaSummary;
 using optimization::OptimizationError;
 using optimization::OptimizationErrorCode;
 using test::buildTimelineMap;
+using test::buildTimelineMapWithPlaneDepth;
 using test::localBaErrorOf;
 using test::localBaSummaryOf;
 using test::makeCamera;
@@ -354,6 +355,109 @@ TEST(LocalBa, RejectsInvalidConfigs) {
 
   // 默认配置必须合法，否则上面两条可能因为别的原因通过。
   EXPECT_TRUE(mapping::validateLocalBaConfig(LocalBaConfig{}).empty());
+}
+
+TEST(LocalBa, RejectsInvalidGravityPriorConfigs) {
+  LocalBaConfig zeroSigma;
+  zeroSigma.gravityPriorEnabled = true;
+  zeroSigma.gravitySigmaDegrees = 0.0;
+  EXPECT_EQ(mapping::validateLocalBaConfig(zeroSigma), "gravitySigmaDegrees 必须为正（度）");
+
+  LocalBaConfig negativeRefine;
+  negativeRefine.gravityPriorEnabled = true;
+  negativeRefine.gravityRefineDegrees = -1.0;
+  EXPECT_EQ(mapping::validateLocalBaConfig(negativeRefine),
+            "gravityRefineDegrees 必须非负（度，0 表示不精修）");
+
+  LocalBaConfig zeroStride;
+  zeroStride.gravityPriorEnabled = true;
+  zeroStride.gravityFrameStride = 0;
+  EXPECT_EQ(mapping::validateLocalBaConfig(zeroStride), "gravityFrameStride 必须大于等于 1");
+
+  // 先验关掉时这些字段不参与，配置依旧合法：默认值不能被新开关连累。
+  LocalBaConfig disabled;
+  disabled.gravitySigmaDegrees = 0.0;
+  EXPECT_TRUE(mapping::validateLocalBaConfig(disabled).empty());
+}
+
+/// 先验随快照一起装配：深度图是正对相机的平面，所以世界系方向应落在 ±Z 上。
+TEST(LocalBa, SnapshotCarriesGravityPriorWhenFramesHaveDepth) {
+  const TimelineRig rig = makeTimelineRig(kFrameCount, kPointCount, kFrameStepMeters);
+  map::Map map;
+  const TimelineHandles handles = buildTimelineMapWithPlaneDepth(map, rig, 2.0);
+
+  LocalBaConfig config;
+  config.gravityPriorEnabled = true;
+  config.gravityFrameStride = 1;
+  config.gravityMinFrames = 3;
+
+  mapping::LocalBaSnapshotOutcome captured =
+      mapping::captureLocalBaSnapshot(map, *handles.frames.back(), config);
+  const auto* error = std::get_if<OptimizationError>(&captured);
+  ASSERT_EQ(error, nullptr) << error->describe();
+  const mapping::LocalBaSnapshot& snapshot = std::get<mapping::LocalBaSnapshot>(captured);
+  ASSERT_TRUE(snapshot.gravity.has_value()) << "深度平面可用时必须装上先验";
+  EXPECT_NEAR(std::abs(snapshot.gravity->worldDirection.z()), 1.0, 1e-6);
+  EXPECT_FALSE(snapshot.gravity->observations.empty());
+}
+
+TEST(LocalBa, SnapshotSkipsGravityPriorWhenDisabledOrFramesLackDepth) {
+  {
+    const TimelineRig rig = makeTimelineRig(kFrameCount, kPointCount, kFrameStepMeters);
+    map::Map map;
+    const TimelineHandles handles = buildTimelineMapWithPlaneDepth(map, rig, 2.0);
+    const mapping::LocalBaSnapshotOutcome captured =
+        mapping::captureLocalBaSnapshot(map, *handles.frames.back(), LocalBaConfig{});
+    ASSERT_TRUE(std::holds_alternative<mapping::LocalBaSnapshot>(captured));
+    EXPECT_FALSE(std::get<mapping::LocalBaSnapshot>(captured).gravity.has_value())
+        << "默认配置不允许装先验";
+  }
+  {
+    // 时间线场景没有深度图：开关打开也建不出平面，必须安静退回无先验的局部 BA。
+    LocalBaHarness harness;
+    LocalBaConfig config;
+    config.gravityPriorEnabled = true;
+    const mapping::LocalBaSnapshotOutcome captured =
+        mapping::captureLocalBaSnapshot(harness.map, harness.current(), config);
+    ASSERT_TRUE(std::holds_alternative<mapping::LocalBaSnapshot>(captured));
+    EXPECT_FALSE(std::get<mapping::LocalBaSnapshot>(captured).gravity.has_value());
+  }
+}
+
+TEST(LocalBa, PinningOldestKeyFrameLetsTheNewestMove) {
+  LocalBaHarness harness;
+  test::perturbTimeline(harness.handles, 0.02, 0.005, 20261204u, 0.05);
+  const utils::Mat4 newestBefore = harness.current().pose();
+  std::map<std::uint64_t, utils::Mat4> posesBefore;
+  for (const map::KeyFrame* frame : harness.handles.frames) {
+    posesBefore[frame->id()] = frame->pose();
+  }
+
+  LocalBaConfig config;
+  config.pinOldestKeyFrame = true;
+
+  optimization::G2oOptimizer optimizer;
+  const mapping::LocalBaOutcome outcome =
+      mapping::adjustLocalMap(harness.map, harness.current(), optimizer, config);
+  const LocalBaSummary* summary = localBaSummaryOf(outcome);
+  ASSERT_NE(summary, nullptr) << "局部优化失败";
+
+  const map::KeyFrame* pinned = nullptr;
+  std::size_t fixedCount = 0;
+  for (const mapping::LocalBaFrame& entry : summary->window) {
+    if (entry.fixed) {
+      ++fixedCount;
+      pinned = entry.keyFrame;
+    }
+  }
+  ASSERT_EQ(fixedCount, 1U) << "只允许一个 gauge 锚点";
+  ASSERT_NE(pinned, nullptr);
+  EXPECT_NE(pinned, &harness.current()) << "钉的必须不是当前帧";
+  EXPECT_LT((pinned->pose() - posesBefore.at(pinned->id())).cwiseAbs().maxCoeff(),
+            kAlignmentTolerance)
+      << "锚点帧的位姿不许动";
+  EXPECT_GT((harness.current().pose() - newestBefore).cwiseAbs().maxCoeff(), kAlignmentTolerance)
+      << "当前帧被放开后必须真的被修正";
 }
 
 TEST(LocalBa, KeepsMapUntouchedWhenSolverFails) {

@@ -904,3 +904,83 @@ Release）三档：σ 2.0（基线）→ 0.085455、σ 1.0 → 0.087876、σ 0.5
    局部 BA 只能修正滑窗里的旧帧。若要让当前帧受约束，得考虑位姿图加重力边
    （`optimizePoseGraph` 目前没有重力边，且只在闭环时调用）。
 
+
+---
+
+## 14.12 第八轮：局部 BA 常驻重力先验 + 换 gauge（钉最老帧）
+
+### 14.12.1 为什么改位置
+
+§14.11.5 的判断是「权重已到顶，要改施加位置」：先验只在全局 BA 末尾作用一次，而 fr2 的
+roll/pitch 是 25 s 周期振荡，两次全局 BA 之间倾斜已经整段写进地图，末尾一次约束改不动
+走过的轨迹。`optimization::Optimizer::localBundleAdjustment` 早就有第 5 个
+`const GravityPrior*` 参数，只是两个调用点都没传。
+
+### 14.12.2 关键发现：只挂先验是负收益，必须同时换 gauge
+
+`pinNewestKeyFrame = true` 钉住当前帧时，重力边只能改窗口里更早的帧——结果是**逐帧更稳
+但整段被拉开**：
+
+| 配置（fr2_desk，2241 对） | ATE RMSE | RPE 平移 | RPE 旋转 |
+| --- | --- | --- | --- |
+| 基线（不挂局部先验） | 0.085026 | 0.002648 | 0.317984 |
+| 只开 `localBaGravityPriorEnabled` | 0.092112 | **0.002404** | **0.305691** |
+| 只开 `localBaPinOldestKeyFrame` | 0.081867 | 0.002576 | 0.315182 |
+| **两个都开（σ 1.0）** | **0.080305** | 0.002558 | 0.318237 |
+| 两个都开（σ 2.0） | 0.080781 | **0.002548** | 0.315759 |
+
+RPE 的走向（只挂先验最好 0.00240 / 0.306°）与 ATE 的走向相反，是同一枚硬币的两面：
+钉最新帧时先验把整窗往「更平滑」拉，代价是当前帧无法被地图纠正、误差沿时间累积。
+
+换成钉最老帧后，当前帧被放开、可以被共视地图修正，ATE 立刻转正（0.0850 → 0.0819）；
+再挂先验补上倾斜自由度，落到 0.0803（相比本轮基线 −5.5%，相比第五轮末 0.08493 −5.5%）。
+
+σ 仍然是「配对量」：局部先验沿用与全局 BA 同一组 `gravitySigmaDegrees` /
+`gravityRefineDegrees`（σ 1.0 优于 2.0），避免两处一致性判据分叉。
+
+### 14.12.3 为什么 fr1 不能开
+
+`probe633.sh po1`（只开 `localBaPinOldestKeyFrame`）：**0.090304** / 0.006330 / 0.790279，
+相比 0.061737 是纯负收益。fr1_desk2 的窗口重叠率高、当前帧由上一帧强约束，放开当前帧
+反而让它在弱约束方向上滑动。故两个开关都按 R-034 做成序列配置，代码默认关闭侧。
+
+### 14.12.4 改动清单
+
+- `src/mapping/local_ba.h`：`LocalBaConfig` 新增 `pinOldestKeyFrame`、
+  `gravityPriorEnabled`、`gravitySigmaDegrees`、`gravityRefineDegrees`、
+  `gravityFrameStride`、`gravityMinFrames`；`LocalBaSnapshot` 新增
+  `std::optional<optimization::GravityPrior> gravity`（主线程装配、后台只碰副本）
+- `src/mapping/local_ba.cpp`：`attachGravity(window, config, input)`；`buildInput` 的
+  pinned 选择改为「最老 / 最新 / 窗口首帧」三分支；`adjustLocalMap` 传 `snapshot.gravity`
+- `src/mapping/async_local_ba.cpp`：`runLoop` 同样传快照里的先验
+- `validateLocalBaConfig`：先验开启时校验 σ > 0、精修门 >= 0、`frameStride >= 1`
+- `src/io/settings.h` / `settings.cpp`：`localBaGravityPriorEnabled`、
+  `localBaPinOldestKeyFrame`（默认 false）
+- `src/system/module_configs.cpp`：投影到 `configs.localBa`
+- `config/tum_freiburg2_desk.yaml`：两个键开 true 并附数字注释
+- 测试：`LocalBa.RejectsInvalidGravityPriorConfigs` /
+  `SnapshotCarriesGravityPriorWhenFramesHaveDepth` /
+  `SnapshotSkipsGravityPriorWhenDisabledOrFramesLackDepth` /
+  `PinningOldestKeyFrameLetsTheNewestMove`、
+  `Settings.LoadsOptionalLocalBaGravitySwitches`、
+  `SystemModuleConfigs.LocalBaGravitySwitchesReachLocalBa`，并把两项断言加进
+  `Settings.SequenceConfigsOptIntoWhatHelpsThem`；`test/local_ba_fixture.h` 新增
+  `buildTimelineMapWithPlaneDepth`
+
+### 14.12.5 验证
+
+- `ctest --test-dir build/msvc` 9/9（65.93 s，`test_mapping` 43.5 s）
+- fr2_desk 用仓库配置直跑：**0.080305** / 0.002558 / 0.318237（2241 对，wall 230 s）
+- fr1_desk2 用仓库配置直跑：**0.061737** / 0.005735 / 0.591664°（624 对，wall 34 s），
+  与第四轮逐位一致，说明两个开关在默认关闭侧时零影响
+
+### 14.12.6 下一步
+
+1. **y 方向的振荡仍未解释**：钉最老帧让当前帧可被修正，但 §14.10.1 的 y 误差逐窗序列
+   （−39 → −100 → … → −73）是低频振荡，不像随机漂移。下一个可测假设是「尺度和重力
+   之外的第三自由度」——建议先做逐窗 RPE 分解，确认误差集中在哪些帧段，再决定是否给
+   位姿图加重力边（`optimizePoseGraph` 目前没有重力边，且只在闭环时调用）。
+2. `pinOldestKeyFrame` 在 fr1 上是纯负、在 fr2 上是正——中间变量是窗口重叠率与运动速度。
+   若后续要跨序列自动选择，需要一个可观测判据（例如窗口内共视比例），而不是按数据集名。
+3. 交接 §14.7 遗留的 `render_compare.ps1` 页脚写死 633、`scripts/bench.sh` 未覆盖 fr2
+   仍待处理。

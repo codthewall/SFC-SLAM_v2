@@ -170,6 +170,35 @@ inline TimelineHandles buildTimelineMap(map::Map& map, const TimelineRig& rig,
 }
 
 /**
+ * @brief 同 `buildTimelineMap`，但给每帧挂一张「正对相机、距离恒定」的平面深度图。
+ *
+ * 局部 BA 的重力先验要靠深度图提平面才建得起来；时间线场景本来不带深度，
+ * 这里补一张最简单的平面（所有像素同一个深度值），法向就是相机 +Z。
+ */
+inline TimelineHandles buildTimelineMapWithPlaneDepth(map::Map& map, const TimelineRig& rig,
+                                                     double depthMeters,
+                                                     double timestampStep = 0.1) {
+  const camera::CameraIntrinsics& intrinsics = rig.camera.intrinsics();
+  const cv::Mat planeDepth(intrinsics.height, intrinsics.width, CV_32FC1,
+                           cv::Scalar(static_cast<float>(depthMeters)));
+  TimelineHandles handles;
+  for (std::size_t frame = 0; frame < rig.truthPoses.size(); ++frame) {
+    map::KeyFrame* keyFrame =
+        map.addKeyFrame(timestampStep * static_cast<double>(frame), rig.truthPoses[frame],
+                        rig.frameFeatures[frame], planeDepth, &rig.camera);
+    handles.frames.push_back(keyFrame);
+  }
+  for (std::size_t index = 0; index < rig.points.size(); ++index) {
+    map::MapPoint* mapPoint = map.addMapPoint(rig.points[index]);
+    for (map::KeyFrame* keyFrame : handles.frames) {
+      map.addObservation(keyFrame, mapPoint, index);
+    }
+    handles.points.push_back(mapPoint);
+  }
+  return handles;
+}
+
+/**
  * @brief 把位姿与地图点都推歪，好让局部 BA 有活干。
  *
  * 最后一个关键帧是局部 BA 的锚点，保持真值不动：锚点也歪的话，

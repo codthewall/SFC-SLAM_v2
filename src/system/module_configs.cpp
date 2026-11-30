@@ -148,6 +148,12 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
       static_cast<std::size_t>(std::max(settings.localMapping.minObservations, kMinimumBaObservations));
   configs.localBa.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
   configs.localBa.minObservationsPerPoint = baMinObservations;
+  // 局部 BA 的重力先验与全局 BA 共用 σ 与精修门：它们是同一条先验的同一套统计量，
+  // 分开配只会让两处的「一致性」判据悄悄分叉。
+  configs.localBa.gravityPriorEnabled = settings.optimization.localBaGravityPriorEnabled;
+  configs.localBa.gravitySigmaDegrees = settings.optimization.gravitySigmaDegrees;
+  configs.localBa.gravityRefineDegrees = settings.optimization.gravityRefineDegrees;
+  configs.localBa.pinOldestKeyFrame = settings.optimization.localBaPinOldestKeyFrame;
 
   configs.localFuse.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
   configs.localFuse.searchRadiusPixels = kLocalFuseRadiusPixels;

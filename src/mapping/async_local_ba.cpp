@@ -122,7 +122,8 @@ void AsyncLocalBa::runLoop() {
     const LocalBaSnapshot& snapshot = request->snapshot;
     const auto started = std::chrono::steady_clock::now();
     optimization::BaOutcome outcome = mOptimizer->localBundleAdjustment(
-        *snapshot.camera, snapshot.frames, snapshot.points, snapshot.observations);
+        *snapshot.camera, snapshot.frames, snapshot.points, snapshot.observations,
+        snapshot.gravity.has_value() ? &*snapshot.gravity : nullptr);
     const double elapsedMillis =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
             .count();

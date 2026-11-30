@@ -10,6 +10,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "mapping/gravity_prior.h"
 #include "mapping/local_match.h"
 #include "utils/se3.h"
 
@@ -184,14 +185,48 @@ void appendObservations(const map::KeyFrame& frame, std::size_t frameIndex,
   }
 }
 
+/**
+ * @brief 给窗口装重力先验（可选）。
+ *
+ * 只对自由帧建先验：固定帧在 `frames` 末尾、位姿不作为变量，给它们装边只会得到
+ * 一个常数残差。窗口里自由帧数不足或平面/一致性不合格时不装，局部 BA 的行为与
+ * 没有这条先验时完全一致。
+ */
+void attachGravity(const Window& window, const LocalBaConfig& config, BaInput& input) {
+  if (!config.gravityPriorEnabled) {
+    return;
+  }
+  GravityPriorBuildConfig build;
+  build.frameStride = config.gravityFrameStride;
+  build.minFrames = config.gravityMinFrames;
+  build.sigmaDegrees = config.gravitySigmaDegrees;
+  build.refineDegrees = config.gravityRefineDegrees;
+  const std::optional<GravityEstimate> estimate = buildGravityPrior(window.freeFrames, build);
+  if (!estimate.has_value()) {
+    spdlog::debug("LocalBA: 自由帧不足或平面不可用，本次不装重力先验");
+    return;
+  }
+  input.gravity = estimate->prior;
+  const Eigen::Vector3d& direction = input.gravity->worldDirection;
+  spdlog::debug("LocalBA: 重力先验 ({:.3f}, {:.3f}, {:.3f})，一致性 {:.3f}，用了 {} 帧（剔除 {}）",
+                direction.x(), direction.y(), direction.z(), estimate->agreement,
+                estimate->usedFrames, estimate->droppedFrames);
+}
+
 BaInput buildInput(const Window& window, const std::vector<map::MapPoint*>& points,
                    const LocalBaConfig& config) {
   BaInput input;
-  // 没有配置要求时，退回到「有没有锚点都要钉住」：局部 BA 缺深度先验，钉住是唯一的
-  // gauge 约束（见 LocalBaConfig::pinNewestKeyFrame）。
-  const bool pinnedNewest = config.pinNewestKeyFrame || window.fixedFrames.empty();
-  const std::uint64_t pinnedId =
-      pinnedNewest && !window.freeFrames.empty() ? window.freeFrames.front()->id() : 0;
+  // 钉住谁就是选 gauge 落在哪一帧：钉最新帧时整窗不动（gauge 约束最稳，但当前帧
+  // 改不了）；钉最老帧时当前帧可以动，平移仍由最老帧锚住。没有固定帧时只能钉最新帧
+  // —— 否则整窗平移是零空间（见 LocalBaConfig::pinNewestKeyFrame）。
+  std::uint64_t pinnedId = 0;
+  if (!window.freeFrames.empty()) {
+    if (config.pinOldestKeyFrame) {
+      pinnedId = window.freeFrames.back()->id();
+    } else if (config.pinNewestKeyFrame || window.fixedFrames.empty()) {
+      pinnedId = window.freeFrames.front()->id();
+    }
+  }
   appendFrames(window.freeFrames, false, pinnedId, input);
   appendFrames(window.fixedFrames, true, 0, input);
 
@@ -207,6 +242,7 @@ BaInput buildInput(const Window& window, const std::vector<map::MapPoint*>& poin
   for (std::size_t index = 0; index < input.mapFrames.size(); ++index) {
     appendObservations(*input.mapFrames[index].keyFrame, index, pointIndexById, input);
   }
+  attachGravity(window, config, input);
   return input;
 }
 
@@ -304,6 +340,17 @@ std::string validateLocalBaConfig(const LocalBaConfig& config) {
   if (config.minObservationsPerPoint < 2) {
     return "minObservationsPerPoint 必须大于等于 2";
   }
+  if (config.gravityPriorEnabled) {
+    if (!(config.gravitySigmaDegrees > 0.0)) {
+      return "gravitySigmaDegrees 必须为正（度）";
+    }
+    if (config.gravityRefineDegrees < 0.0) {
+      return "gravityRefineDegrees 必须非负（度，0 表示不精修）";
+    }
+    if (config.gravityFrameStride == 0) {
+      return "gravityFrameStride 必须大于等于 1";
+    }
+  }
   return {};
 }
 
@@ -319,7 +366,8 @@ LocalBaOutcome adjustLocalMap(map::Map& map, map::KeyFrame& keyFrame,
   const LocalBaSnapshot& snapshot = std::get<LocalBaSnapshot>(captured);
 
   const optimization::BaOutcome outcome = optimizer.localBundleAdjustment(
-      *snapshot.camera, snapshot.frames, snapshot.points, snapshot.observations);
+      *snapshot.camera, snapshot.frames, snapshot.points, snapshot.observations,
+      snapshot.gravity.has_value() ? &*snapshot.gravity : nullptr);
   if (const auto* error = std::get_if<OptimizationError>(&outcome); error != nullptr) {
     // 优化器的错误原样透出：它的错误码比这里新编一套更有诊断价值。
     spdlog::warn("LocalBA: 关键帧 {} 的局部优化失败：{}", keyFrame.id(), error->describe());

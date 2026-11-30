@@ -454,6 +454,10 @@ OptimizationSettings readOptimization(Reader& reader) {
       section, prefix, "gravityRefineDegrees", optimization.gravityRefineDegrees);
   checkDoubleAtLeast(reader, prefix + ".gravityRefineDegrees",
                      optimization.gravityRefineDegrees, 0.0);
+  optimization.localBaGravityPriorEnabled = reader.optional<bool>(
+      section, prefix, "localBaGravityPriorEnabled", optimization.localBaGravityPriorEnabled);
+  optimization.localBaPinOldestKeyFrame = reader.optional<bool>(
+      section, prefix, "localBaPinOldestKeyFrame", optimization.localBaPinOldestKeyFrame);
   return optimization;
 }
 
