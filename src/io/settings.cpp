@@ -93,6 +93,20 @@ class Reader {
     }
   }
 
+  /**
+   * @brief 读一个**可选配置段**：缺失时返回空映射且不记错误。
+   *
+   * 与 `section()` 的区别只在于「缺失是否算错」。用于整段都是后加入的功能
+   * （如闭环）：旧配置文件里没有这一段时应当静默走默认值，而不是加载失败。
+   */
+  [[nodiscard]] YAML::Node optionalSection(const std::string& name) {
+    const YAML::Node node = mRoot[name];
+    if (!node || !node.IsMap()) {
+      return YAML::Node(YAML::NodeType::Map);
+    }
+    return node;
+  }
+
  private:
   const YAML::Node& mRoot;
   SettingsErrors& mErrors;
@@ -355,6 +369,53 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
   return mapping;
 }
 
+/// 读闭环段（整段可选，缺失时全部取默认值 = 关闭）。
+LoopClosureSettings readLoopClosure(Reader& reader) {
+  LoopClosureSettings loop;
+  const YAML::Node section = reader.optionalSection("LoopClosure");
+  const std::string prefix = "LoopClosure";
+
+  loop.enabled = reader.optional<bool>(section, prefix, "enabled", loop.enabled);
+  loop.candidateRadiusMeters = reader.optional<double>(section, prefix, "candidateRadiusMeters",
+                                                      loop.candidateRadiusMeters);
+  loop.minKeyFrameGap = reader.optional<int>(section, prefix, "minKeyFrameGap", loop.minKeyFrameGap);
+  loop.minCorrespondences = reader.optional<int>(section, prefix, "minCorrespondences",
+                                                 loop.minCorrespondences);
+  loop.minInliers = reader.optional<int>(section, prefix, "minInliers", loop.minInliers);
+  loop.minInlierRatio =
+      reader.optional<double>(section, prefix, "minInlierRatio", loop.minInlierRatio);
+  loop.ratioTest = reader.optional<double>(section, prefix, "ratioTest", loop.ratioTest);
+  loop.maxHammingDistance =
+      reader.optional<int>(section, prefix, "maxHammingDistance", loop.maxHammingDistance);
+  loop.minDriftMeters = reader.optional<double>(section, prefix, "minDriftMeters",
+                                                loop.minDriftMeters);
+  loop.maxDriftMeters = reader.optional<double>(section, prefix, "maxDriftMeters",
+                                                loop.maxDriftMeters);
+
+  checkDoubleAtLeast(reader, prefix + ".candidateRadiusMeters", loop.candidateRadiusMeters, 1e-3);
+  checkIntAtLeast(reader, prefix + ".minKeyFrameGap", loop.minKeyFrameGap, 1);
+  checkIntAtLeast(reader, prefix + ".minCorrespondences", loop.minCorrespondences, 6);
+  checkIntAtLeast(reader, prefix + ".minInliers", loop.minInliers, 6);
+  checkRange(reader, prefix + ".minInlierRatio", loop.minInlierRatio, 0.0, 1.0 + 1e-12, "");
+  checkRange(reader, prefix + ".ratioTest", loop.ratioTest, 0.0, 1.0 + 1e-12, "");
+  checkIntAtLeast(reader, prefix + ".maxHammingDistance", loop.maxHammingDistance, 0);
+  checkDoubleAtLeast(reader, prefix + ".minDriftMeters", loop.minDriftMeters, 0.0);
+  // 上限必须大于触发门槛，否则「漂移够大才修」与「漂移太大就判误匹配」互相矛盾。
+  if (!(loop.maxDriftMeters > loop.minDriftMeters)) {
+    reader.invalid(prefix + ".maxDriftMeters",
+                   fmt::format("最大漂移门限 {} 必须大于触发门限 {}", loop.maxDriftMeters,
+                               loop.minDriftMeters));
+  }
+  // 内点要求不能超过对应要求，否则闸门自相矛盾、永远不可能通过。
+  if (loop.minInliers > loop.minCorrespondences) {
+    reader.invalid(prefix + ".minInliers",
+                   fmt::format("最少内点 {} 大于最少对应 {}", loop.minInliers,
+                               loop.minCorrespondences));
+  }
+
+  return loop;
+}
+
 /// 读优化段。
 OptimizationSettings readOptimization(Reader& reader) {
   OptimizationSettings optimization;
@@ -487,6 +548,7 @@ SettingsResult loadSettings(const std::string& path) {
   settings.featureMatcher = readMatcher(reader);
   settings.tracking = readTracking(reader);
   settings.localMapping = readLocalMapping(reader);
+  settings.loopClosure = readLoopClosure(reader);
   settings.optimization = readOptimization(reader);
   settings.dataSource = readDataSource(reader);
   settings.output = readOutput(reader);

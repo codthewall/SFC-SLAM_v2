@@ -96,8 +96,16 @@ optimization::PoseGraphResult solve(const std::vector<utils::Mat4>& initial,
   return *result;
 }
 
-}  // namespace
+/// 只在旋转上叠加一个偏航偏差，平移原样保留（用于模拟链式边的角度累积误差）。
+utils::Mat4 withYawBias(const utils::Mat4& pose, double yaw) {
+  utils::Mat4 biased = pose;
+  const Eigen::Matrix3d rotation =
+      Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitY()).toRotationMatrix();
+  biased.block<3, 3>(0, 0) = rotation * pose.block<3, 3>(0, 0);
+  return biased;
+}
 
+}  // namespace
 /// 仅有里程计边时，扰动的初值必须被回捞到真值。
 TEST(PoseGraph, RecoversTruthFromOdometryChain) {
   const std::vector<utils::Mat4> truth = truthPoses();
@@ -192,4 +200,73 @@ TEST(PoseGraph, RejectsOutOfRangeEdge) {
   EXPECT_EQ(error->code, optimization::OptimizationErrorCode::kInvalidInput);
 }
 
+/**
+ * @brief 闭环边的旋转权重必须真的只管旋转，不能顺手把平移一起放开。
+ *
+ * 构造：链式边统一带 0.5° 的偏航偏差，积分到末节点约 5.5°；再给一条闭环边，
+ * 它的平移是准的、旋转也是准的。三组解对比——不加闭环、加闭环且旋转权重 1.0、
+ * 加闭环但旋转权重 0——第一组的旋转误差就是「只靠链式边」的基线。
+ *
+ * 期望：旋转权重为 0 时，闭环只把平移拉回来，末节点的旋转仍贴着链式边的结果；
+ * 权重为 1 时旋转也被修回来。这就是「只信闭环的平移、不信它的转角」的语义。
+ */
+TEST(PoseGraph, RotationWeightKeepsBadLoopRotationOutOfTheChain) {
+  const std::vector<utils::Mat4> truth = truthPoses();
+  constexpr double kYawBias = 3.0 * kPi / 180.0;
+
+  std::vector<optimization::PoseGraphEdge> edges;
+  for (std::size_t index = 1; index < truth.size(); ++index) {
+    optimization::PoseGraphEdge edge;
+    edge.from = index - 1;
+    edge.to = index;
+    edge.fromTo = withYawBias(utils::se3Relative(truth[index - 1], truth[index]), kYawBias);
+    edge.weight = 1.0;
+    edges.push_back(edge);
+  }
+
+  optimization::PoseGraphEdge loop;
+  loop.from = 0;
+  loop.to = truth.size() - 1;
+  loop.fromTo = utils::se3Relative(truth.front(), truth.back());
+  loop.weight = 4.0;
+
+  std::vector<optimization::PoseGraphEdge> trusted = edges;
+  trusted.push_back(loop);
+
+  std::vector<optimization::PoseGraphEdge> translationOnly = edges;
+  optimization::PoseGraphEdge translationOnlyLoop = loop;
+  translationOnlyLoop.rotationWeight = 0.0;
+  translationOnly.push_back(translationOnlyLoop);
+
+  const optimization::PoseGraphResult baseline = solve(truth, edges);
+  const optimization::PoseGraphResult withRotation = solve(truth, trusted);
+  const optimization::PoseGraphResult withoutRotation = solve(truth, translationOnly);
+
+  const std::size_t last = truth.size() - 1;
+  const double rotationBaseline = rotationError(truth[last], baseline.poses[last]);
+  const double rotationTrusted = rotationError(truth[last], withRotation.poses[last]);
+  const double rotationIgnored = rotationError(truth[last], withoutRotation.poses[last]);
+  const double translationBaseline = translationError(truth[last], baseline.poses[last]);
+  const double translationTrusted = translationError(truth[last], withRotation.poses[last]);
+  const double translationIgnored = translationError(truth[last], withoutRotation.poses[last]);
+
+  EXPECT_GT(rotationBaseline, 0.05) << "链式偏差没积起来，场景不成立";
+  EXPECT_GT(translationBaseline, 0.05) << "链式平移偏差没积起来，场景不成立";
+
+  // 两种权重都该把平移拉回来。
+  EXPECT_LT(translationTrusted, translationBaseline * 0.7)
+      << "旋转权重 1.0 时平移没被修好：" << translationTrusted << " m";
+  EXPECT_LT(translationIgnored, translationBaseline * 0.7)
+      << "旋转权重 0 时平移没被修好：" << translationIgnored << " m";
+
+  // 旋转权重 1.0：闭环的转角被采信，末节点旋转明显修正。
+  EXPECT_LT(rotationTrusted, rotationBaseline * 0.7)
+      << "旋转权重 1.0 时转角没被拉回：" << rotationTrusted << " rad";
+
+  // 旋转权重 0：闭环的转角被忽略，末节点旋转停在链式结果附近。
+  EXPECT_GT(rotationIgnored, rotationTrusted + 0.01)
+      << "旋转权重 0 与 1.0 的结果几乎一样，权重没生效：" << rotationIgnored << " rad";
+  EXPECT_GT(rotationIgnored, rotationBaseline * 0.85)
+      << "旋转权重 0 时转角被意外修好了：" << rotationIgnored << " rad";
+}
 }  // namespace sfc_slam::test

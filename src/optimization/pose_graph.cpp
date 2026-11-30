@@ -115,14 +115,22 @@ PoseGraphOutcome optimizePoseGraph(const std::vector<utils::Mat4>& poses,
     optimizer.addVertex(vertex);
   }
 
-  Eigen::Matrix<double, kInformationDimension, kInformationDimension> information =
-      Eigen::Matrix<double, kInformationDimension, kInformationDimension>::Identity();
   for (const PoseGraphEdge& edge : edges) {
     auto* g2oEdge = new g2o::EdgeSE3();
     g2oEdge->setVertex(0, optimizer.vertex(static_cast<int>(edge.from)));
     g2oEdge->setVertex(1, optimizer.vertex(static_cast<int>(edge.to)));
     g2oEdge->setMeasurement(toIsometry(edge.fromTo));
-    g2oEdge->setInformation(information * edge.weight);
+    // 平移/旋转分开给权重：闭环的旋转量测噪声明显大于平移（见 PoseGraphEdge 的注释）。
+    const double rotationWeight = edge.rotationWeight < 0.0 ? edge.weight : edge.rotationWeight;
+    Eigen::Matrix<double, kInformationDimension, kInformationDimension> information =
+        Eigen::Matrix<double, kInformationDimension, kInformationDimension>::Zero();
+    for (int axis = 0; axis < 3; ++axis) {
+      information(axis, axis) = edge.weight;
+    }
+    for (int axis = 3; axis < kInformationDimension; ++axis) {
+      information(axis, axis) = rotationWeight;
+    }
+    g2oEdge->setInformation(information);
     optimizer.addEdge(g2oEdge);
   }
 

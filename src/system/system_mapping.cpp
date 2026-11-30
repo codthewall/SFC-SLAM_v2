@@ -47,6 +47,10 @@ namespace sfc_slam::system {
 namespace {
 /// 闭环边在单位信息矩阵上的权重：闭环是独立测量，比递推的里程计边更可信。
 constexpr double kLoopEdgeWeight = 4.0;
+
+/// 闭环边的旋转权重：闭环 PnP 的转角噪声实测 0.3–2.5°，比它要修的漂移还大，
+/// 所以只信它的平移、对旋转给一个明显更低的权重。
+constexpr double kLoopEdgeRotationWeight = 0.4;
 }  // namespace
 
 bool System::Impl::insertKeyFrame(const io::Frame& frame, const features::Features& features,
@@ -128,7 +132,7 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
 }
 
 
-void System::Impl::runLoopClosure(const map::KeyFrame& keyFrame) {
+void System::Impl::runLoopClosure(map::KeyFrame& keyFrame) {
   // 索引与检索分开：索引必须在每一帧关键帧上做，否则候选池永远是空的；
   // 检索与求解只在本帧真的认回旧地图时才跑。
   if (!configs.loopClosureEnabled) {
@@ -163,6 +167,23 @@ void System::Impl::runLoopClosure(const map::KeyFrame& keyFrame) {
     return;
   }
 
+  // 诊断用：把闭环量测与里程计量测摆在一起看。两者都相对同一对关键帧，
+  // 差值就是「闭环认为漂了多少、里程计认为漂了多少」，是判断误闭环的唯一直接证据。
+  {
+    const utils::Mat4 odometryRelative = utils::se3Relative(
+        poses[candidatePosition->second], poses[currentPosition->second]);
+    const double loopYaw = std::acos(std::clamp(
+        0.5 * (constraint->candidateToCurrent.block<3, 3>(0, 0).trace() - 1.0), -1.0, 1.0));
+    const double odometryYaw = std::acos(std::clamp(
+        0.5 * (odometryRelative.block<3, 3>(0, 0).trace() - 1.0), -1.0, 1.0));
+    spdlog::debug("LoopCheck: 闭环 {} -> {} 内点 {}，PnP 位移 {:.3f} m / 转角 {:.2f}°，"
+                  "里程计位移 {:.3f} m / 转角 {:.2f}°，漂移 {:.3f} m",
+                  constraint->candidateId, constraint->currentId, constraint->inliers,
+                  constraint->candidateToCurrent.block<3, 1>(0, 3).norm(), loopYaw * 57.29578,
+                  odometryRelative.block<3, 1>(0, 3).norm(), odometryYaw * 57.29578,
+                  constraint->driftMeters);
+  }
+
   // 里程计边取当前估计的相对位姿，闭环边取 PnP 量测；闭环边权重更高。
   std::vector<optimization::PoseGraphEdge> edges;
   edges.reserve(poses.size());
@@ -172,7 +193,8 @@ void System::Impl::runLoopClosure(const map::KeyFrame& keyFrame) {
                                                 1.0});
   }
   edges.push_back(optimization::PoseGraphEdge{candidatePosition->second, currentPosition->second,
-                                              constraint->candidateToCurrent, kLoopEdgeWeight});
+                                              constraint->candidateToCurrent, kLoopEdgeWeight,
+                                              kLoopEdgeRotationWeight});
 
   const optimization::PoseGraphOutcome outcome =
       optimization::optimizePoseGraph(poses, edges, 0, configs.poseGraph);
@@ -189,6 +211,30 @@ void System::Impl::runLoopClosure(const map::KeyFrame& keyFrame) {
                correction.movedMapPoints, correction.maxTranslationShift,
                correction.maxRotationShiftRadians * 180.0 / 3.141592653589793, solved.initialChi2,
                solved.finalChi2);
+
+  // 闭环回写只做「刚性搬迁」：每个点按它最早观测者的修正量整体挪过去，几何关系
+  // 一点没重新拟合，所以残差会短暂变大（点坐标与观测不再一致）。紧接着在两端各
+  // 跑一次局部 BA，让点位置重新落到观测上——这是计划里「闭环后先局部闭环 BA」
+  // 的另一半，缺了它闭环等于把误差从位姿搬进点里。
+  refineLoopWindows(keyFrame, constraint->candidateId);
+}
+
+void System::Impl::refineLoopWindows(map::KeyFrame& keyFrame, std::uint64_t candidateId) {
+  for (map::KeyFrame* target : {&keyFrame, map.keyFrame(candidateId)}) {
+    if (target == nullptr || target->isBad()) {
+      continue;
+    }
+    const mapping::LocalBaOutcome refined =
+        mapping::adjustLocalMap(map, *target, *optimizer, configs.localBa);
+    if (const auto* error = std::get_if<optimization::OptimizationError>(&refined)) {
+      spdlog::warn("System: 闭环窗口 {} 的局部 BA 跳过：{}", target->id(), error->message);
+      continue;
+    }
+    const mapping::LocalBaSummary& summary = std::get<mapping::LocalBaSummary>(refined);
+    spdlog::info("System: 闭环窗口 {} 局部 BA 完成，{} 帧 / {} 点 / {} 观测，chi2 {:.2f} -> {:.2f}",
+                 target->id(), summary.window.size(), summary.windowPoints.size(),
+                 summary.observationCount, summary.initialChi2, summary.finalChi2);
+  }
 }
 
 void System::Impl::runGlobalBundleAdjustment() {

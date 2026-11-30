@@ -205,5 +205,47 @@ TEST(Settings, LoadsOptionalRelaxedFastThreshold) {
   EXPECT_EQ(settings.orbExtractor.relaxedFastThreshold, 9);
 }
 
+// ---------- 闭环段（可选整段） ----------
+
+TEST(Settings, LoopClosureDefaultsWhenAbsent) {
+  // 整段缺失时静默取默认 = 关闭，老配置因此不需要任何改动。
+  const Settings settings = loadOk(kValidConfig);
+  EXPECT_FALSE(settings.loopClosure.enabled);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.candidateRadiusMeters, 0.8);
+  EXPECT_EQ(settings.loopClosure.minKeyFrameGap, 15);
+  EXPECT_EQ(settings.loopClosure.minCorrespondences, 60);
+  EXPECT_EQ(settings.loopClosure.minInliers, 40);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.minInlierRatio, 0.5);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.minDriftMeters, 0.03);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.maxDriftMeters, 0.8);
+}
+
+TEST(Settings, LoadsExplicitLoopClosureSection) {
+  const std::string injected = replaceOnce(
+      std::string(kValidConfig), "Output:",
+      "LoopClosure:\n  enabled: true\n  candidateRadiusMeters: 0.6\n  minKeyFrameGap: 20\n"
+      "  minCorrespondences: 80\n  minInliers: 55\n  minInlierRatio: 0.6\n  ratioTest: 0.75\n"
+      "  maxHammingDistance: 70\n  minDriftMeters: 0.05\n  maxDriftMeters: 0.5\nOutput:");
+  const Settings settings = loadOk(injected);
+  EXPECT_TRUE(settings.loopClosure.enabled);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.candidateRadiusMeters, 0.6);
+  EXPECT_EQ(settings.loopClosure.minKeyFrameGap, 20);
+  EXPECT_EQ(settings.loopClosure.minCorrespondences, 80);
+  EXPECT_EQ(settings.loopClosure.minInliers, 55);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.minInlierRatio, 0.6);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.ratioTest, 0.75);
+  EXPECT_EQ(settings.loopClosure.maxHammingDistance, 70);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.minDriftMeters, 0.05);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.maxDriftMeters, 0.5);
+}
+
+TEST(Settings, PartialLoopClosureSectionKeepsDefaultsForTheRest) {
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "Output:", "LoopClosure:\n  enabled: true\nOutput:");
+  const Settings settings = loadOk(injected);
+  EXPECT_TRUE(settings.loopClosure.enabled);
+  EXPECT_DOUBLE_EQ(settings.loopClosure.candidateRadiusMeters, 0.8) << "只写的字段之外的都取默认";
+}
+
 }  // namespace
 }  // namespace sfc_slam::io

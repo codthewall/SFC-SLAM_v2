@@ -162,3 +162,17 @@ Output:
   # 位置观测 σ（米）与速度过程噪声 σ（米/帧）。前者越大越平滑、越像低通。
   smoothPositionSigmaMeters: 0.02
   smoothVelocitySigmaMeters: 0.008
+
+# 闭环（可选整段）。默认关闭：一次误闭环会把整张地图拧歪，而漏检只是继续漂移。
+# 打开前先确认 Tracking.keyFrameMinParallaxDeg 已让关键帧数落在一个合理区间。
+LoopClosure:
+  enabled: false
+  candidateRadiusMeters: 0.8    # 「回到同一处」的判定半径
+  minKeyFrameGap: 15            # 太近的帧本来就该由局部建图接上
+  minCorrespondences: 60        # 进 PnP 前的对应下限
+  minInliers: 40                # 通过校验的内点下限
+  minInlierRatio: 0.5           # 通过校验的内点比例下限
+  ratioTest: 0.8                # Lowe 比值检验
+  maxHammingDistance: 64
+  minDriftMeters: 0.03          # 漂移小于 3 cm 的回路不值得动整张图
+  maxDriftMeters: 0.8           # 超过即判为误匹配

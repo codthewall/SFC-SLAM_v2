@@ -188,6 +188,41 @@ struct LocalMappingSettings {
 };
 
 /**
+ * @brief 闭环段配置（可选整段，缺失时用默认值；默认关闭）。
+ *
+ * 这一段以前是写死在 `module_configs.cpp` 里的常量，导致「闭环到底能不能用」只能
+ * 改代码重编——而闭环恰恰是那种参数差一点结果天差地别的部件。现在整段可选：
+ * 老配置文件不写这一段时行为与以前完全一致（关闭）。
+ */
+struct LoopClosureSettings {
+  /**
+   * 是否启用闭环。
+   *
+   * 默认关：闭环一旦误检会把整张地图拧歪，而漏检只是继续漂移，代价不对称。
+   * 打开后请同时看 `minInlierRatio` 与 `minInliers` 两道闸门。
+   */
+  bool enabled = false;
+  /// 候选帧与当前帧相机中心的最大距离（米）；「回到同一处」的判定半径。
+  double candidateRadiusMeters = 0.8;
+  /// 候选与当前帧的编号差下限；太近的帧本来就该由局部建图接上。
+  int minKeyFrameGap = 15;
+  /// 通过校验所需的最少对应数（进入 PnP 之前）。
+  int minCorrespondences = 60;
+  /// 通过校验所需的最少内点数。
+  int minInliers = 40;
+  /// 通过校验所需的最少内点比例。
+  double minInlierRatio = 0.5;
+  /// Lowe 比值检验上限。
+  double ratioTest = 0.8;
+  /// 描述子匹配的 Hamming 硬门。
+  int maxHammingDistance = 64;
+  /// 触发回写所需的最小漂移（米）：1 cm 的回路修不修都一样。
+  double minDriftMeters = 0.03;
+  /// PnP 位姿与里程计位姿的最大允许平移差（米）；超过即判为误匹配。
+  double maxDriftMeters = 0.8;
+};
+
+/**
  * @brief 优化后端段配置。
  */
 struct OptimizationSettings {
@@ -252,6 +287,7 @@ struct Settings {
   features::FeatureMatcherConfig featureMatcher;
   TrackingSettings tracking;
   LocalMappingSettings localMapping;
+  LoopClosureSettings loopClosure;
   OptimizationSettings optimization;
   DataSourceSettings dataSource;
   OutputSettings output;

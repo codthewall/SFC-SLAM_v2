@@ -100,7 +100,14 @@ struct System::Impl {
   /// 整段数据跑完后对全图做一次优化，并把修正量摊到已写出的轨迹上（见 global_ba.h）。
   void runGlobalBundleAdjustment();
   /// 闭环：索引描述子、检索并校验约束、位姿图求解、回写地图。
-  void runLoopClosure(const map::KeyFrame& keyFrame);
+  void runLoopClosure(map::KeyFrame& keyFrame);
+
+  /**
+   * @brief 闭环回写后在两端各跑一次局部 BA，把点位置重新拟合回观测。
+   * @param keyFrame 当前关键帧（闭环的 current 端）。
+   * @param candidateId 被认回的早期关键帧编号；已剔除时跳过。
+   */
+  void refineLoopWindows(map::KeyFrame& keyFrame, std::uint64_t candidateId);
 };
 
 }  // namespace sfc_slam::system

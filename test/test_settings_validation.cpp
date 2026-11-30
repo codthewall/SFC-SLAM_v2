@@ -165,6 +165,37 @@ TEST(Settings, RejectsUnknownLogLevel) {
   EXPECT_EQ(error->code, SettingsErrorCode::kUnsupportedValue);
 }
 
+// ---------- 闭环段校验 ----------
+
+TEST(Settings, RejectsLoopInlierCountAboveCorrespondences) {
+  const std::string broken = replaceOnce(std::string(kValidConfig), "Output:",
+                                          "LoopClosure:\n  minCorrespondences: 20\n  minInliers: 30\nOutput:");
+  const SettingsErrors errors = loadErr(broken);
+  ASSERT_NE(findError(errors, "LoopClosure.minInliers"), nullptr) << describeErrors(errors);
+}
+
+TEST(Settings, RejectsLoopDriftCeilingBelowTrigger) {
+  const std::string broken = replaceOnce(
+      std::string(kValidConfig), "Output:",
+      "LoopClosure:\n  minDriftMeters: 0.5\n  maxDriftMeters: 0.2\nOutput:");
+  const SettingsErrors errors = loadErr(broken);
+  ASSERT_NE(findError(errors, "LoopClosure.maxDriftMeters"), nullptr) << describeErrors(errors);
+}
+
+TEST(Settings, RejectsOutOfRangeLoopRatios) {
+  const std::string broken = replaceOnce(std::string(kValidConfig), "Output:",
+                                          "LoopClosure:\n  minInlierRatio: 1.5\nOutput:");
+  const SettingsErrors errors = loadErr(broken);
+  ASSERT_NE(findError(errors, "LoopClosure.minInlierRatio"), nullptr) << describeErrors(errors);
+}
+
+TEST(Settings, RejectsNonPositiveLoopRadius) {
+  const std::string broken = replaceOnce(std::string(kValidConfig), "Output:",
+                                          "LoopClosure:\n  candidateRadiusMeters: 0.0\nOutput:");
+  const SettingsErrors errors = loadErr(broken);
+  ASSERT_NE(findError(errors, "LoopClosure.candidateRadiusMeters"), nullptr) << describeErrors(errors);
+}
+
 // ---------- 错误聚合 ----------
 
 TEST(Settings, AccumulatesAllErrorsInOnePass) {

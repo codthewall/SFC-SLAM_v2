@@ -69,19 +69,6 @@ constexpr double kLocalFuseDepthMismatchMeters = 0.05;
 /// 先验边），而不是在点位置上打平均。
 constexpr bool kFoldMeasuredDepthIntoPointPosition = false;
 
-/// 闭环检测的默认参数。数值集中在配置层，不在检测器里藏魔法数。
-///
-/// 保守取向：minInliers 与 minInlierRatio 都比跟踪的门槛高，因为一次误闭环
-/// 会把整张地图拧向错误方向，而漏检只是继续漂移（还能靠下一帧再试）。
-constexpr std::size_t kLoopMinInliers = 15;
-constexpr double kLoopMinInlierRatio = 0.20;
-constexpr std::size_t kLoopMinCorrespondences = 15;
-constexpr std::uint64_t kLoopMinKeyFrameGap = 15;
-constexpr double kLoopRatioTest = 0.90;
-constexpr int kLoopMaxHammingDistance = 80;
-constexpr double kLoopCandidateRadiusMeters = 1.0;
-constexpr double kLoopMinDriftMeters = 0.03;
-
 io::TumRgbdSourceConfig makeSourceConfig(const io::Settings& settings) {
   io::TumRgbdSourceConfig config;
   config.datasetPath = settings.dataSource.datasetPath;
@@ -177,15 +164,21 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
 }
 
 /// 闭环侧的配置（检测门槛 + 位姿图求解参数）。
+///
+/// 全部来自 `LoopClosure` 段：闭环是那种「参数差一点结果天差地别」的部件，
+/// 写死在代码里只能改代码重编来试，实测调参成本比实现成本还高。
 void fillLoopClosureConfigs(ModuleConfigs& configs, const io::Settings& settings) {
-  configs.loopDetector.maxHammingDistance = kLoopMaxHammingDistance;
-  configs.loopDetector.ratioTest = kLoopRatioTest;
-  configs.loopDetector.maxCandidateDistanceMeters = kLoopCandidateRadiusMeters;
-  configs.loopDetector.minDriftMeters = kLoopMinDriftMeters;
-  configs.loopDetector.minInliers = kLoopMinInliers;
-  configs.loopDetector.minInlierRatio = kLoopMinInlierRatio;
-  configs.loopDetector.minCorrespondences = kLoopMinCorrespondences;
-  configs.loopDetector.minKeyFrameGap = kLoopMinKeyFrameGap;
+  const io::LoopClosureSettings& loop = settings.loopClosure;
+  configs.loopClosureEnabled = loop.enabled;
+  configs.loopDetector.maxHammingDistance = loop.maxHammingDistance;
+  configs.loopDetector.ratioTest = loop.ratioTest;
+  configs.loopDetector.maxCandidateDistanceMeters = loop.candidateRadiusMeters;
+  configs.loopDetector.minDriftMeters = loop.minDriftMeters;
+  configs.loopDetector.maxDriftMeters = loop.maxDriftMeters;
+  configs.loopDetector.minInliers = static_cast<std::size_t>(loop.minInliers);
+  configs.loopDetector.minInlierRatio = loop.minInlierRatio;
+  configs.loopDetector.minCorrespondences = static_cast<std::size_t>(loop.minCorrespondences);
+  configs.loopDetector.minKeyFrameGap = static_cast<std::uint64_t>(loop.minKeyFrameGap);
   configs.poseGraph = makeOptimizerConfig(settings);
 }
 
