@@ -13,6 +13,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
@@ -155,6 +156,46 @@ void applyRefinement(const optimization::Optimizer& optimizer, const camera::Cam
   result.refined = refined.refined;
 }
 
+/**
+ * @brief 当前帧相对参考关键帧的中位视差（度）。
+ *
+ * 逐点算「参考相机中心 → 点」与「当前相机中心 → 点」两条视线的夹角，取中位数。
+ * 纯旋转时几乎为 0，相机真的横移了才会张开；用中位数而不是均值，是为了让少数
+ * 远处点（夹角接近 0）不把整体拉平，也让少数错配点（夹角异常大）不把整体拉爆。
+ *
+ * 派生自视差角的定义（三角化的基线张角），不依赖任何位姿假设，因此可以直接用于
+ * 关键帧插入判定。
+ */
+[[nodiscard]] double medianParallaxDegrees(const std::vector<TrackedCorrespondence>& correspondences,
+                                           const utils::Mat4& referencePose,
+                                           const utils::Mat4& pose) {
+  if (correspondences.size() < 2) {
+    return 0.0;
+  }
+  constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
+  const Eigen::Vector3d referenceCenter = utils::translationOf(referencePose);
+  const Eigen::Vector3d currentCenter = utils::translationOf(pose);
+
+  std::vector<double> angles;
+  angles.reserve(correspondences.size());
+  for (const TrackedCorrespondence& correspondence : correspondences) {
+    const Eigen::Vector3d fromReference = correspondence.pointWorld - referenceCenter;
+    const Eigen::Vector3d fromCurrent = correspondence.pointWorld - currentCenter;
+    const double scale = fromReference.norm() * fromCurrent.norm();
+    if (!(scale > 1e-12)) {
+      continue;
+    }
+    const double cosine = std::clamp(fromReference.dot(fromCurrent) / scale, -1.0, 1.0);
+    angles.push_back(std::acos(cosine) * kRadiansToDegrees);
+  }
+  if (angles.empty()) {
+    return 0.0;
+  }
+  const auto middle = angles.begin() + static_cast<std::ptrdiff_t>(angles.size() / 2);
+  std::nth_element(angles.begin(), middle, angles.end());
+  return *middle;
+}
+
 /// 用 Tracker 配置拼一份 PnP 请求（把配置字段搬到求解器入参）。
 [[nodiscard]] detail::PnpRequest makePnpRequest(
     const TrackerConfig& config, const std::vector<TrackedCorrespondence>& correspondences,
@@ -215,6 +256,7 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
   MatchingResult result;
   const std::vector<detail::CandidateMapPoint> candidates = detail::collectCandidateMapPoints(
       detail::LocalMapRequest{&reference, input.map, input.localMapKeyFrames});
+  result.candidateCount = candidates.size();
   result.correspondences.reserve(candidates.size());
 
   detail::MatchContext context;
@@ -248,6 +290,10 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
     if (!projected.has_value() || !camera.isInsideImage(*projected)) {
       ++result.skippedProjection;
       continue;
+    }
+    // 分母只数「参考帧自己的点」：邻居帧的点本帧未必看得见，混进来会让比例失真。
+    if (candidate.descriptorFrame == &reference) {
+      ++result.referenceVisibleCount;
     }
 
     const std::optional<detail::RadiusMatch> match = detail::findRadiusMatch(
@@ -343,6 +389,8 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   TrackResult result;
   result.pose = *pnpPose;
   result.correspondenceCount = matching.correspondences.size();
+  result.candidateCount = matching.candidateCount;
+  result.referenceVisibleCount = matching.referenceVisibleCount;
   result.skippedProjection = matching.skippedProjection;
   result.skippedMatch = matching.skippedMatch;
   result.rejectedByRatio = matching.rejectedByRatio;
@@ -375,6 +423,11 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   if (result.inlierCount < static_cast<std::size_t>(mConfig.minInliers)) {
     return makeInlierError("最终", result.inlierCount, mConfig.minInliers);
   }
+
+  // 视差用**最终位姿**算：BA 前后能差出零点几度，而 2° 闸门就卡在这个量级上。
+  // 以参考关键帧位姿为基线，与本帧位姿张成的夹角即三角化可用的基线张角。
+  result.medianParallaxDeg =
+      medianParallaxDegrees(matching.correspondences, input.reference->pose(), result.pose);
   return result;
 }
 

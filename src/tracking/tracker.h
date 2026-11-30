@@ -21,6 +21,7 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -174,6 +175,28 @@ struct TrackResult {
   std::size_t inlierCount = 0;
   /// 参与求解的对应总数（投影匹配之后的规模）。
   std::size_t correspondenceCount = 0;
+  /**
+   * 本次跟踪收集到的候选地图点总数（局部地图去重后的规模）。
+   *
+   * 关键帧判定要的「参考帧可见点数」= candidateCount - skippedProjection：分母
+   * 必须是**这一帧真正能用的**点数，而不是参考关键帧建图时累计的观测总数
+   * （desk2 上后者约 946，前者约 200–400，用总量做分母会让比例恒在 0.1–0.4，
+   * 任何「跟踪变弱」的阈值都永远触发不了）。
+   */
+  std::size_t candidateCount = 0;
+  /**
+   * @brief 本帧**可见的参考关键帧地图点数**（投影落在图内且该帧有对应特征）。
+   *
+   * 关键帧判定要的分母就是它。为什么不能直接用 `candidateCount`：候选点来自
+   * 「参考帧 + 共视邻居」的局部地图，规模随邻居数量浮动（desk2 上 700–1500），
+   * 而内点数只统计当前参考帧视野里的成功对应（100–300）。用局部地图规模做分母，
+   * 比例恒在 0.1–0.3，`maxTrackedRatio=0.9` 每次都判「变弱」，插帧节奏退化成
+   * 只看 `maxFramesBetweenKeyFrames`——实测 KF 从 115 涨到 314。
+   *
+   * 也不能用 `reference->observationCount()`：那是参考帧建图时累计的观测总数
+   * （约 946），与本帧看不看得见无关，正是上一版的病灶。
+   */
+  std::size_t referenceVisibleCount = 0;
   /// 投影阶段被跳过的地图点数（出图 / 在相机后方 / 参考帧无该特征）。
   std::size_t skippedProjection = 0;
   /// 匹配阶段被丢弃的地图点数（半径内无特征 / 距离超限）。
@@ -186,6 +209,18 @@ struct TrackResult {
   std::size_t rejectedByDepth = 0;
   /// 是否成功执行了 motion-only BA。false 表示关闭或 BA 失败后回退到 PnP。
   bool refined = false;
+  /**
+   * 当前帧相对参考关键帧的中位视差（度）。
+   *
+   * 用全部对应点的「两条视线夹角」做中位数：纯旋转时视线夹角接近 0°，相机真的
+   * 平移了才会有视差。视差不足时三角化不出可靠的新点，关键帧插进去只是把同一片
+   * 观测再抄一遍——这是 P0-2 的视差闸门输入。
+   */
+  double medianParallaxDeg = 0.0;
+  /// 本帧结果是否来自重定位（而非帧间跟踪）。
+  bool relocalized = false;
+  /// 重定位认回的关键帧编号；`relocalized` 为假时恒为 0。
+  std::uint64_t relocalizedKeyFrameId = 0;
 };
 
 using TrackOutcome = std::variant<TrackResult, TrackingError>;
@@ -238,6 +273,8 @@ class Tracker {
   /// 投影 + 匹配阶段的结果。
   struct MatchingResult {
     std::vector<TrackedCorrespondence> correspondences;
+    std::size_t candidateCount = 0;
+    std::size_t referenceVisibleCount = 0;
     std::size_t skippedProjection = 0;
     std::size_t skippedMatch = 0;
     std::size_t rejectedByRatio = 0;

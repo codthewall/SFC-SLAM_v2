@@ -66,6 +66,33 @@ class Reader {
         SettingsError{SettingsErrorCode::kUnsupportedValue, field, std::move(message)});
   }
 
+  /**
+   * @brief 读一个**可选**标量字段：缺失时静默返回 `fallback`，不做错误记录。
+   *
+   * 用途是新加入的调参项：新字段一旦设为必填，所有旧配置（含测试里内联的
+   * YAML 片段）都会立刻报 kMissingField，等于用「补字段」这道手续卡住升级。
+   * 只要缺省值本身是一个安全的选择，可选读取就是更合适的形式。
+   *
+   * @return 字段存在且类型正确时返回其值，否则返回 `fallback`。
+   */
+  template <typename T>
+  [[nodiscard]] T optional(const YAML::Node& parent, const std::string& prefix,
+                           const std::string& key, T fallback) {
+    const std::string path = prefix.empty() ? key : prefix + "." + key;
+    const YAML::Node node = parent[key];
+    if (!node) {
+      return fallback;
+    }
+    try {
+      return node.as<T>();
+    } catch (const YAML::Exception& exception) {
+      mErrors.push_back(SettingsError{
+          SettingsErrorCode::kInvalidValue, path,
+          fmt::format("字段 '{}' 类型不正确：{}", path, exception.what())});
+      return fallback;
+    }
+  }
+
  private:
   const YAML::Node& mRoot;
   SettingsErrors& mErrors;
@@ -234,6 +261,12 @@ TrackingSettings readTracking(Reader& reader) {
                              tracking.keyFrameEmergencyTrackedRatio);
   tracking.keyFrameMinInlierCount = reader.require<int>(section, prefix, "keyFrameMinInlierCount",
                                                        tracking.keyFrameMinInlierCount);
+  // 视差闸门是后加的调参项，用可选读取：旧配置缺这一项时取默认 2.0。
+  tracking.keyFrameMinParallaxDeg = reader.optional<double>(
+      section, prefix, "keyFrameMinParallaxDeg", tracking.keyFrameMinParallaxDeg);
+  // 局部地图规模同属后加的调参项，同样可选读取。
+  tracking.localMapKeyFrames =
+      reader.optional<int>(section, prefix, "localMapKeyFrames", tracking.localMapKeyFrames);
 
   checkIntAtLeast(reader, prefix + ".motionModelWindow", tracking.motionModelWindow, 1);
   checkDoubleAtLeast(reader, prefix + ".pnpReprojectionError", tracking.pnpReprojectionError, 1e-9);
@@ -264,6 +297,10 @@ TrackingSettings readTracking(Reader& reader) {
              0.0, 1.0 + 1e-12, "");
   // 绝对内点下限至少 4：少于 4 个点连 PnP 的 6 自由度都定不住。
   checkIntAtLeast(reader, prefix + ".keyFrameMinInlierCount", tracking.keyFrameMinInlierCount, 4);
+  checkDoubleAtLeast(reader, prefix + ".keyFrameMinParallaxDeg", tracking.keyFrameMinParallaxDeg,
+                     0.0);
+  // 0 合法：表示只用参考帧自己的点、不扩到共视邻居。
+  checkIntAtLeast(reader, prefix + ".localMapKeyFrames", tracking.localMapKeyFrames, 0);
 
   return tracking;
 }

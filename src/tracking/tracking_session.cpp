@@ -25,6 +25,13 @@ namespace {
   return std::holds_alternative<TrackResult>(outcome);
 }
 
+/// 会话级结果的成功判定：`SessionOutcome` 是 `TrackOutcome` 的超集，
+/// 多出来的只有 `SessionError`。两个重载共存是为了让 process() 的两个分支
+/// 用同一个谓词，读起来不必区分「这一层的结果类型是哪个」。
+[[nodiscard]] bool isSuccess(const SessionOutcome& outcome) {
+  return std::holds_alternative<TrackResult>(outcome);
+}
+
 /**
  * @brief 这次失败是否「换个位姿初值就可能救回来」。
  *
@@ -71,6 +78,32 @@ namespace {
   });
 }
 
+/// 把重定位结果包成 `TrackResult`：上层只认这一种成功产物，不必分两套分支。
+///
+/// 字段口径说明：重定位没有「候选点投影」这一步，所以 `candidateCount` 与
+/// `referenceVisibleCount` 都取描述子匹配上的点数、`skippedProjection` 记 0——
+/// 于是「可见参考点数」等于匹配数，关键帧判定看到的比例就是「内点/匹配数」，
+/// 与帧间跟踪的语义一致。
+[[nodiscard]] TrackResult toTrackResult(const RelocalizeResult& relocalized) {
+  TrackResult result;
+  result.pose = relocalized.pose;
+  result.inlierCount = relocalized.inlierCount;
+  result.correspondenceCount = relocalized.correspondenceCount;
+  result.candidateCount = relocalized.correspondenceCount;
+  result.referenceVisibleCount = relocalized.correspondenceCount;
+  result.relocalized = true;
+  result.relocalizedKeyFrameId = relocalized.keyFrameId;
+  return result;
+}
+
+/// 重定位无法执行的会话级错误。
+[[nodiscard]] SessionError relocalizationError(std::string message) {
+  SessionError error;
+  error.code = SessionErrorCode::kRelocalizationUnavailable;
+  error.message = std::move(message);
+  return error;
+}
+
 }  // namespace
 
 std::string SessionError::describe() const { return message; }
@@ -86,9 +119,13 @@ std::string describeTrackingState(TrackingState state) {
 }
 
 TrackingSession::TrackingSession(Tracker tracker, TrackingSessionConfig config)
-    : mTracker(std::move(tracker)), mConfig(config) {
+    : mTracker(std::move(tracker)), mRelocalizer(config.relocalizer), mConfig(config) {
   if (mConfig.lostAfterConsecutiveFailures < 1) {
     throw std::invalid_argument("TrackingSession: lostAfterConsecutiveFailures 必须大于等于 1");
+  }
+  if (mConfig.relocalizeAfterConsecutiveFailures < 1) {
+    throw std::invalid_argument(
+        "TrackingSession: relocalizeAfterConsecutiveFailures 必须大于等于 1");
   }
 }
 
@@ -99,14 +136,28 @@ SessionResult TrackingSession::process(const TrackInput& input) {
   result.state = mState;
   result.consecutiveFailures = mConsecutiveFailures;
   result.enteredLost = false;
+  result.relocalized = false;
 
   if (mState == TrackingState::kLost) {
     // 丢失期间不调跟踪器：参考帧与当前视野已经对不上，继续拿旧参考帧求解
     // 只会产出「看起来成功但位置完全错误」的位姿，那种位姿进了地图就再也
-    // 纠不回来。
+    // 纠不回来。但**每帧**都要试一次重定位：丢失段落里总有一帧会重新看到
+    // 地图里认得出的地方，那帧就是恢复点。
+    const SessionOutcome recovered = tryRelocalize(input);
+    if (isSuccess(recovered)) {
+      result.state = mState;  // tryRelocalize 已把状态置回 kTracking
+      result.consecutiveFailures = mConsecutiveFailures;
+      result.relocalized = true;
+      result.outcome = recovered;
+      return result;
+    }
     SessionError error;
     error.code = SessionErrorCode::kLost;
-    error.message = "跟踪已丢失，本帧不尝试跟踪，需先重定位";
+    const SessionError* reason = std::get_if<SessionError>(&recovered);
+    error.message = "跟踪已丢失，本帧重定位未认回";
+    if (reason != nullptr && !reason->message.empty()) {
+      error.message += "：" + reason->message;
+    }
     result.outcome = error;
     return result;
   }
@@ -120,6 +171,20 @@ SessionResult TrackingSession::process(const TrackInput& input) {
   }
 
   ++mConsecutiveFailures;
+  // 连续失败到阈值时先给重定位一次机会，认回就不算丢失：此时地图完好、当前帧
+  // 也没被写进地图，正是最该认位置的时刻。等到转入 LOST 再试，上层已经断了一帧。
+  if (mConfig.relocalizationEnabled &&
+      mConsecutiveFailures >= static_cast<std::size_t>(mConfig.relocalizeAfterConsecutiveFailures)) {
+    const SessionOutcome recovered = tryRelocalize(input);
+    if (isSuccess(recovered)) {
+      result.state = mState;
+      result.consecutiveFailures = 0;
+      result.relocalized = true;
+      result.outcome = recovered;
+      return result;
+    }
+  }
+
   if (mConsecutiveFailures >= static_cast<std::size_t>(mConfig.lostAfterConsecutiveFailures)) {
     mState = TrackingState::kLost;
     result.state = TrackingState::kLost;
@@ -137,12 +202,42 @@ SessionResult TrackingSession::process(const TrackInput& input) {
 }
 
 SessionOutcome TrackingSession::relocalize(const TrackInput& input) const {
-  // 形参保留：将来实现时要用它检索候选关键帧、做特征匹配与 PnP。
-  static_cast<void>(input);
-  SessionError error;
-  error.code = SessionErrorCode::kRelocalizationUnavailable;
-  error.message = "重定位尚未实现（P6.4 占位），需上层决定从当前帧重建跟踪";
-  return error;
+  return attemptRelocalize(input);
+}
+
+SessionOutcome TrackingSession::attemptRelocalize(const TrackInput& input) const {
+  if (!mConfig.relocalizationEnabled) {
+    return relocalizationError("重定位已关闭（relocalizationEnabled=false）");
+  }
+  if (input.map == nullptr) {
+    return relocalizationError("重定位需要地图（input.map 为空），无法检索候选关键帧");
+  }
+  if (input.camera == nullptr) {
+    return relocalizationError("重定位需要相机模型（input.camera 为空），无法做 PnP");
+  }
+
+  const RelocalizeOutcome outcome = mRelocalizer.relocalize(input.features, *input.map, *input.camera);
+  if (const RelocalizeError* error = std::get_if<RelocalizeError>(&outcome)) {
+    return relocalizationError("重定位未认回：" + error->describe());
+  }
+  return toTrackResult(std::get<RelocalizeResult>(outcome));
+}
+
+SessionOutcome TrackingSession::tryRelocalize(const TrackInput& input) {
+  const SessionOutcome outcome = attemptRelocalize(input);
+  if (!isSuccess(outcome)) {
+    return outcome;
+  }
+  const TrackResult& recovered = std::get<TrackResult>(outcome);
+  // 认回即恢复：状态、计数一起清，位姿历史换成新位姿——重定位等于「从别处接上」，
+  // 沿用旧速度当零速假设会把错误的位移带进下一帧。
+  mState = TrackingState::kTracking;
+  mConsecutiveFailures = 0;
+  rememberPose(recovered);
+  spdlog::info("TrackingSession: 重定位成功，认回关键帧 {}（对应 {}，内点 {}），恢复跟踪",
+               recovered.relocalizedKeyFrameId, recovered.correspondenceCount,
+               recovered.inlierCount);
+  return outcome;
 }
 
 TrackOutcome TrackingSession::trackWithFallback(const TrackInput& input) {

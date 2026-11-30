@@ -377,6 +377,9 @@ TEST(KeyFrameDecision, DefaultConfigMatchesSettings) {
   EXPECT_DOUBLE_EQ(config.minInlierRatio, 0.25);
   EXPECT_DOUBLE_EQ(config.emergencyTrackedRatio, 0.25);
   EXPECT_EQ(config.minInlierCount, 20);
+  // c4 视差闸门的默认值（2026-11-30 鲁棒性轮新增）：2° 是「1 m 处基线约 35 mm」
+  // 的尺度，低于它三角化不出比深度噪声更准的新点。
+  EXPECT_DOUBLE_EQ(config.minParallaxDeg, 2.0);
 }
 
 // ---------------------------------------------------------------- 紧急通道

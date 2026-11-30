@@ -135,6 +135,7 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.keyFrameDecision.emergencyTrackedRatio = settings.tracking.keyFrameEmergencyTrackedRatio;
   configs.keyFrameDecision.minInlierCount =
       static_cast<std::size_t>(settings.tracking.keyFrameMinInlierCount);
+  configs.keyFrameDecision.minParallaxDeg = settings.tracking.keyFrameMinParallaxDeg;
 }
 
 /// 建图侧的配置（三角化、局部 BA、剔除）。

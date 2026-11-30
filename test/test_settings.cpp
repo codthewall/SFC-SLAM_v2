@@ -60,6 +60,10 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMinInlierRatio, 0.25);
   EXPECT_DOUBLE_EQ(settings.tracking.keyFrameEmergencyTrackedRatio, 0.25);
   EXPECT_EQ(settings.tracking.keyFrameMinInlierCount, 20);
+  // 这两项是后加的可选字段，基准 YAML 故意不写：缺项时必须落到默认值，
+  // 否则所有旧配置文件都会在升级后打不开。
+  EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMinParallaxDeg, 2.0);
+  EXPECT_EQ(settings.tracking.localMapKeyFrames, 10);
 
   EXPECT_DOUBLE_EQ(settings.localMapping.minParallaxDeg, 1.0);
   EXPECT_DOUBLE_EQ(settings.localMapping.maxReprojectionError, 4.0);
@@ -83,6 +87,19 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_EQ(settings.output.trajectoryPath, "results/trajectory.txt");
   EXPECT_EQ(settings.output.logPath, "results/logs");
   EXPECT_EQ(settings.output.logLevel, "info");
+}
+
+TEST(Settings, LoadsOptionalTrackingFieldsWhenPresent) {
+  // 可选字段一旦写了就必须真的生效：否则调参时 sed 改了 YAML 而程序还在用默认值，
+  // 只会得到「怎么调都不动」的假象。
+  const std::string config =
+      replaceOnce(std::string(kValidConfig), "  keyFrameMinInlierCount: 20",
+                  "  keyFrameMinInlierCount: 20\n  keyFrameMinParallaxDeg: 3.5\n"
+                  "  localMapKeyFrames: 24");
+  const Settings settings = loadOk(config);
+
+  EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMinParallaxDeg, 3.5);
+  EXPECT_EQ(settings.tracking.localMapKeyFrames, 24);
 }
 
 TEST(Settings, LoadsRepositoryConfigFile) {

@@ -82,19 +82,26 @@ class SessionHarness {
   /// 好特征 + 任意位姿初值：用来制造「特征没问题，只是初值跑飞」的帧。
   [[nodiscard]] tracking::TrackInput goodWithInitialPose(double timestamp,
                                                          const utils::Mat4& initialPose) const {
-    return makeTrackInput(mRig.goodFeatures(), timestamp, initialPose, mReference, mRig.camera);
+    tracking::TrackInput input =
+        makeTrackInput(mRig.goodFeatures(), timestamp, initialPose, mReference, mRig.camera);
+    input.map = &mMap;
+    return input;
   }
 
-  /// 成功帧的输入。
+  /// 成功帧的输入。带上地图：重定位要在地图里检索候选关键帧。
   [[nodiscard]] tracking::TrackInput good(double timestamp) const {
-    return makeTrackInput(mRig.goodFeatures(), timestamp, mRig.referencePose, mReference,
-                          mRig.camera);
+    tracking::TrackInput input =
+        makeTrackInput(mRig.goodFeatures(), timestamp, mRig.referencePose, mReference, mRig.camera);
+    input.map = &mMap;
+    return input;
   }
 
   /// 失败帧的输入。
   [[nodiscard]] tracking::TrackInput bad(double timestamp) const {
-    return makeTrackInput(mRig.badFeatures(), timestamp, mRig.referencePose, mReference,
-                          mRig.camera);
+    tracking::TrackInput input =
+        makeTrackInput(mRig.badFeatures(), timestamp, mRig.referencePose, mReference, mRig.camera);
+    input.map = &mMap;
+    return input;
   }
 
   [[nodiscard]] const map::Map& map() const { return mMap; }
@@ -268,8 +275,12 @@ TEST(TrackingSession, ThresholdOfOneEntersLostImmediately) {
   EXPECT_EQ(result.state, TrackingState::kLost);
 }
 
-/// LOST 之后即便输入本来是「好帧」也不能自行恢复：首版没有重定位。
-TEST(TrackingSession, LostDoesNotRecoverWithoutReset) {
+/// LOST 之后遇到「认得出的帧」必须自己站起来：这正是 P0-1 的目的。
+///
+/// 首版在 LOST 下直接拒绝一切输入，desk2 的 632/633 就是这么来的——丢一帧之后
+/// 剩下的帧全被当成无效帧，轨迹断在那里。现在 LOST 的每一帧都会试一次重定位：
+/// 地图仍然完好，只要当前帧还看得见地图里的东西就应该能接上。
+TEST(TrackingSession, LostRecoversWhenFrameMatchesMap) {
   SessionHarness harness;
   TrackingSession session = harness.makeSession(1);
 
@@ -277,11 +288,34 @@ TEST(TrackingSession, LostDoesNotRecoverWithoutReset) {
   ASSERT_EQ(session.state(), TrackingState::kLost);
 
   const SessionResult afterGood = session.process(harness.good(2.0));
-  EXPECT_EQ(afterGood.state, TrackingState::kLost);
-  EXPECT_FALSE(trackResultOf(afterGood.outcome).has_value());
-  const SessionError* error = sessionErrorOf(afterGood.outcome);
+  EXPECT_EQ(afterGood.state, TrackingState::kTracking);
+  EXPECT_EQ(session.state(), TrackingState::kTracking);
+  EXPECT_EQ(afterGood.consecutiveFailures, 0);
+  EXPECT_TRUE(afterGood.relocalized);
+  const std::optional<TrackResult> recovered = trackResultOf(afterGood.outcome);
+  ASSERT_TRUE(recovered.has_value()) << "重定位应给出成功结果";
+  EXPECT_TRUE(recovered->relocalized);
+  EXPECT_GT(recovered->relocalizedKeyFrameId, 0u);
+  EXPECT_GT(recovered->inlierCount, 0u);
+}
+
+/// LOST 下遇到认不出的帧仍然保持 LOST，并且报的是会话级错误（不是单帧错误）。
+TEST(TrackingSession, LostStaysLostWhenFrameDoesNotMatchMap) {
+  SessionHarness harness;
+  TrackingSession session = harness.makeSession(1);
+
+  advance(session, harness.bad(1.0));
+  ASSERT_EQ(session.state(), TrackingState::kLost);
+
+  const SessionResult result = session.process(harness.bad(2.0));
+  EXPECT_EQ(result.state, TrackingState::kLost);
+  EXPECT_FALSE(result.relocalized);
+  EXPECT_EQ(trackerErrorOf(result.outcome), nullptr);
+  const SessionError* error = sessionErrorOf(result.outcome);
   ASSERT_NE(error, nullptr);
   EXPECT_EQ(error->code, SessionErrorCode::kLost);
+  // 失败原因要能追到重定位这一层，否则日志里只剩「丢失」两个字。
+  EXPECT_NE(error->describe().find("重定位"), std::string::npos);
 }
 
 /// LOST 下不调用跟踪器：输入本身非法时也应报 `kLost`，而不是 `kInvalidInput`。
@@ -336,32 +370,61 @@ TEST(TrackingSession, LostLeavesMapUntouched) {
   EXPECT_EQ(harness.map().mapPointCount(), mapPointsBefore);
 }
 
-// ---------------------------------------------------------------- 重定位占位与重置
+// ---------------------------------------------------------------- 重定位接口与重置
 
-/// 重定位接口必须可调用，并明确返回「未实现」而不是假装成功。
-TEST(TrackingSession, RelocalizeReportsUnavailable) {
+/// LOST 下直接调重定位：认得出的帧必须给出位姿，且**不改**会话状态（纯查询）。
+TEST(TrackingSession, RelocalizeReturnsPoseForKnownFrame) {
   SessionHarness harness;
   TrackingSession session = harness.makeSession(1);
   advance(session, harness.bad(1.0));
   ASSERT_EQ(session.state(), TrackingState::kLost);
 
   const SessionOutcome outcome = session.relocalize(harness.good(2.0));
-  const SessionError* error = sessionErrorOf(outcome);
-  ASSERT_NE(error, nullptr);
-  EXPECT_EQ(error->code, SessionErrorCode::kRelocalizationUnavailable);
-  EXPECT_NE(error->describe().find("未实现"), std::string::npos);
+  const std::optional<TrackResult> recovered = trackResultOf(outcome);
+  ASSERT_TRUE(recovered.has_value()) << "重定位应认回当前帧";
+  EXPECT_TRUE(recovered->relocalized);
 
-  // 调用重定位不改状态：首版它是纯占位，不能因为「调用过」就认为已恢复。
+  // 状态迁移归 process() 独占：单独调 relocalize 不能把会话改回 TRACKING。
   EXPECT_EQ(session.state(), TrackingState::kLost);
 }
 
-/// TRACKING 状态下也允许调用重定位，便于上层统一分支。
+/// 认不出的帧：明确报「重定位未认回」，而不是假装成功。
+TEST(TrackingSession, RelocalizeReportsFailureForUnknownFrame) {
+  SessionHarness harness;
+  TrackingSession session = harness.makeSession(1);
+  advance(session, harness.bad(1.0));
+  ASSERT_EQ(session.state(), TrackingState::kLost);
+
+  // 必须先落到具名变量：`sessionErrorOf(临时 variant)` 会让返回的指针指向已销毁的临时对象。
+  const SessionOutcome outcome = session.relocalize(harness.bad(2.0));
+  const SessionError* error = sessionErrorOf(outcome);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, SessionErrorCode::kRelocalizationUnavailable);
+  EXPECT_NE(error->describe().find("重定位"), std::string::npos) << error->describe();
+}
+
+/// 没有地图就没法重定位：必须说清缺什么，而不是笼统地「失败」。
+TEST(TrackingSession, RelocalizeWithoutMapReportsWhichPartIsMissing) {
+  SessionHarness harness;
+  TrackingSession session = harness.makeSession();
+
+  tracking::TrackInput input = harness.good(1.0);
+  input.map = nullptr;
+  const SessionOutcome outcome = session.relocalize(input);
+  const SessionError* error = sessionErrorOf(outcome);
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, SessionErrorCode::kRelocalizationUnavailable);
+  EXPECT_NE(error->describe().find("地图"), std::string::npos) << error->describe();
+}
+
+/// TRACKING 状态下也能调（便于上层主动校对），同样不改状态。
 TEST(TrackingSession, RelocalizeIsCallableWhileTracking) {
   SessionHarness harness;
   TrackingSession session = harness.makeSession();
-  const SessionError* error = sessionErrorOf(session.relocalize(harness.good(1.0)));
-  ASSERT_NE(error, nullptr);
-  EXPECT_EQ(error->code, SessionErrorCode::kRelocalizationUnavailable);
+  const SessionOutcome outcome = session.relocalize(harness.good(1.0));
+  EXPECT_TRUE(trackResultOf(outcome).has_value());
+  EXPECT_EQ(session.state(), TrackingState::kTracking);
+  EXPECT_EQ(session.consecutiveFailures(), 0u);
 }
 
 /// `reset()` 回到 TRACKING 并清零计数，之后正常帧应能继续跟踪。

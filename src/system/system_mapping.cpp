@@ -120,10 +120,11 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
   const mapping::CullingSummary& summary = std::get<mapping::CullingSummary>(culled);
   runLoopClosure(keyFrame);
   spdlog::debug("System: 关键帧 {} 局部建图完成，融合 {} 观测，新增点 {}（深度直建 {}），"
-                "摘点 {}，摘帧 {}",
+                "摘点 {}，摘帧 {}，本帧观测 {}，共视邻居 {}",
                 keyFrame.id(), fused.addedObservations, triangulated.created.size(),
                 triangulated.createdFromDepth, summary.removedMapPointIds.size(),
-                summary.removedKeyFrameIds.size());
+                summary.removedKeyFrameIds.size(), keyFrame.observationCount(),
+                map.bestCovisibilityKeyFrames(&keyFrame, 8).size());
 }
 
 

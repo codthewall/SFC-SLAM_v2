@@ -27,6 +27,8 @@ enum class KeyFrameDecisionReason {
   kMappingBusy,
   /// 内点比例过低：本帧位姿本身不可靠，插进去会让三角化吃到错位观测。
   kTooFewInliers,
+  /// 视差不足：本帧相对参考帧几乎没有平移，插进去只是把同一片观测抄一遍。
+  kTooLittleParallax,
 };
 
 /// 判定的阈值。
@@ -60,6 +62,20 @@ struct KeyFrameDecisionConfig {
   /// 崩塌时比例天然很低（29/166 = 0.17），用比例当闸门等于在北风里关窗——
   /// 越是需要插帧的时刻，比例越难看。
   std::size_t minInlierCount = 20;
+  /**
+   * c4：中位视差下限（度）。低于它就否决插入（强制上限那条仍放行）。
+   *
+   * 为什么需要这条：前三条闸门都只是在说「跟踪变弱了」，可是**弱不等于该插帧**。
+   * 相机原地转头时跟踪点一样会掉（参考帧视野在滑走），但基线几乎没张开，
+   * 此刻插进去的关键帧只能三角化出噪声——基线与深度同量级时深度不确定度
+   * 正比于 `z²/(f·b)`，b 趋零则深度发散。desk2 上这一条是「KF 115 → 60–80」
+   * 的主要来源：原来的插帧节奏几乎完全由 `maxFramesBetweenKeyFrames` 决定。
+   *
+   * 2.0° 是经验值：1.0° 在 1 m 处对应基线约 17 mm，深度噪声与 RGB-D 深度
+   * 噪声同量级，三角化不出比实测更好的点；4.0° 则在 desk2 的桌面平移速度下
+   * 每 6–8 帧才放行一次，插帧过密。
+   */
+  double minParallaxDeg = 2.0;
 };
 
 /// 一次判定的输入。
@@ -80,6 +96,15 @@ struct KeyFrameDecisionInput {
   std::size_t inlierCount = 0;
   /// 参与 PnP 的 3D-2D 对应数（c3 的分母）。
   std::size_t correspondenceCount = 0;
+  /**
+   * 本帧相对参考关键帧的中位视差（度，c4 的输入）。
+   *
+   * 由跟踪器用「最终位姿与参考帧位姿对同一批对应点张成的视线夹角中位数」给出。
+   * 默认 0 意味着「不知道视差」——为了让旧调用点行为不变，视差闸门只在
+   * `medianParallaxDeg > 0` 时才可能拦下（见 decide()），显式传 0 是「未测量」，
+   * 不是「确实没有视差」。要表达后者请传一个极小的正数。
+   */
+  double medianParallaxDeg = 0.0;
 };
 
 /// 判定结果。除了「插不插」还带上算出的两个比例与实际命中的闸门，
@@ -93,6 +118,8 @@ struct KeyFrameDecision {
   double trackedRatio = 0.0;
   /// 内点比例，分母为 0 时记 0。
   double inlierRatio = 0.0;
+  /// 本帧相对参考帧的中位视差（度），原样抄自输入，便于日志对照。
+  double medianParallaxDeg = 0.0;
   /// 人类可读的一句话结论，用于日志。
   [[nodiscard]] std::string describe() const;
 };

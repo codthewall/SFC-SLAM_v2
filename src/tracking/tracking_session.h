@@ -1,14 +1,17 @@
 /**
  * @file tracking_session.h
- * @brief 跟踪状态机：TRACKING / LOST，以及重定位占位接口。
+ * @brief 跟踪状态机：TRACKING / LOST，以及丢失后的重定位恢复。
  *
  * 为什么状态机不回并进 `Tracker`：`Tracker::track` 是纯函数（同一位姿初值
  * 必得同一结果，可并发调用），而状态机天然带「连续失败计数」这种可变状态。
  * 两者合成一个类，`track` 就不再可重放，单帧精度测试也得先喂一串历史。
  * 因此：`Tracker` 保持无状态，`TrackingSession` 负责计数与状态迁移。
  *
- * 首版没有重定位（PLAN P6.4 明确只做占位）。进入 LOST 后不再尝试跟踪，
- * 也不猜位姿——猜出来的位姿会被上层当作真实轨迹写进地图，比丢帧危害大得多。
+ * 重定位（P0-1）：连续失败到 `relocalizeAfterConsecutiveFailures` 时先不判丢失，
+ * 而是拿当前帧去**全部关键帧**里认回一个位姿（`tracking/relocalizer.h`）。认回来
+ * 就清零计数继续跟踪，认不回才走原路径计入失败、转 LOST。这么排的原因：连续
+ * 两帧失败往往只是初值跑飞，此刻直接判 LOST 会把「一次抖动」放大成「整段轨迹
+ * 断掉」，而这时地图还是完整的、当前帧也没被污染，正是重定位最该出场的时刻。
  */
 
 #pragma once
@@ -19,6 +22,7 @@
 #include <vector>
 #include <variant>
 
+#include "tracking/relocalizer.h"
 #include "tracking/tracker.h"
 
 namespace sfc_slam::tracking {
@@ -31,8 +35,8 @@ enum class TrackingState {
 
 /// 会话级错误（与单帧跟踪失败 `TrackingError` 区分：这里的问题不在这一帧）。
 enum class SessionErrorCode {
-  kLost,                       ///< 会话处于 LOST，本帧不尝试跟踪
-  kRelocalizationUnavailable,  ///< 重定位尚未实现（P6.4 占位）
+  kLost,                       ///< 会话处于 LOST 且本帧重定位未认回
+  kRelocalizationUnavailable,  ///< 重定位无法执行（缺地图/相机模型，或未认回）
 };
 
 /// 会话级错误。
@@ -67,6 +71,18 @@ struct TrackingSessionConfig {
    * （约几毫秒），却能把「一次抖动 → 整段丢失」压回「单帧重试成功」。
    */
   bool retryWithFallbackPoses = true;
+  /**
+   * 连续失败多少帧后先尝试重定位（而不是直接计入失败）。
+   *
+   * 取 2 而不是等于丢失阈值 3：留出一帧余量，让重定位在「还来得及」的时候出场。
+   * 若等到第 3 帧，进入 LOST 后本帧已经不再跟踪，重定位必须在 LOST 分支里做，
+   * 那时若也认不回，上层看到的就是「刚进 LOST 就已经没有可用信息」。
+   */
+  int relocalizeAfterConsecutiveFailures = 2;
+  /// 是否启用重定位。关掉后行为回到「LOST 只能靠 reset() 恢复」，便于对照实验。
+  bool relocalizationEnabled = true;
+  /// 重定位自身的参数（候选关键帧数、内点下限、歧义余量等）。
+  RelocalizerConfig relocalizer;
 };
 
 /// `process()` 的返回值：无论成败都带上迁移后的状态。
@@ -77,6 +93,11 @@ struct SessionResult {
   std::size_t consecutiveFailures = 0;
   /// 本帧是否「刚刚」转入 LOST（只在迁移发生的那一帧为 true，供上层打日志）。
   bool enteredLost = false;
+  /// 本帧是否靠重定位认回来（true 时 `outcome` 里的 `TrackResult::relocalized` 也为 true）。
+  ///
+  /// 上层拿它决定要不要重置运动模型、把参考关键帧切到认回的那一帧：重定位等于
+  /// 「从别处接上」，之前的速度估计已经无意义。
+  bool relocalized = false;
   /// 本帧结果。
   SessionOutcome outcome;
 };
@@ -84,15 +105,17 @@ struct SessionResult {
 /**
  * @brief 带状态的跟踪会话。
  *
- * 用法：每帧调 `process()`；`state()` 为 `kLost` 后调用 `relocalize()`（首版
- * 恒返回「未实现」），或由上层调 `reset()` 从当前帧重新开始。
+ * 用法：每帧调 `process()`。TRACKING 下正常跟踪；连续失败到重定位阈值时先尝试
+ * 重定位，认不回则计入失败，达到 `lostAfterConsecutiveFailures` 转入 LOST；
+ * LOST 下**每帧**都尝试重定位，认回即恢复 TRACKING，认不回则继续等下一帧。
  */
 class TrackingSession {
  public:
   /**
    * @param tracker 单帧跟踪器（按值持有，便于测试注入关闭 BA 的实例）。
    * @param config 会话参数。
-   * @throw std::invalid_argument `lostAfterConsecutiveFailures < 1`。
+   * @throw std::invalid_argument `lostAfterConsecutiveFailures < 1`、
+   *        `relocalizeAfterConsecutiveFailures < 1`，或重定位参数非法。
    */
   explicit TrackingSession(Tracker tracker, TrackingSessionConfig config = {});
 
@@ -111,24 +134,33 @@ class TrackingSession {
   /**
    * @brief 处理一帧。
    *
-   * TRACKING 下调用 `Tracker::track`：成功清零计数，失败累加，达到阈值转入 LOST
-   * 并记一条 error 级日志。LOST 下直接返回 `kLost` 错误，**不调用跟踪器**——
-   * 丢失期间的地图点与参考帧已经对不上，继续用旧参考帧跟踪只会产出错误位姿。
+   * TRACKING 下调用 `Tracker::track`（含备用初值阶梯）：成功清零计数；失败时若
+   * 连续失败已达 `relocalizeAfterConsecutiveFailures` 就先试重定位，认回则清零
+   * 计数、置 `relocalized`；否则累加计数，达到 `lostAfterConsecutiveFailures`
+   * 转入 LOST 并记一条 error 级日志。
    *
-   * @param input 帧数据、位姿初值与参考关键帧。
+   * LOST 下**不**调用跟踪器（参考帧与当前视野已经对不上），而是每帧尝试重定位：
+   * 认回即恢复 TRACKING，认不回返回 `kLost` 错误。丢失期间不猜位姿——猜出来的
+   * 位姿会被上层当作真实轨迹写进地图，比丢帧危害大得多。
+   *
+   * @param input 帧数据、位姿初值与参考关键帧；重定位还需要 `input.map` 与
+   *        `input.camera`，缺任一个都只能判定「无法重定位」。
    * @return 迁移后的状态与本帧结果。
    */
   [[nodiscard]] SessionResult process(const TrackInput& input);
 
   /**
-   * @brief 重定位占位。
+   * @brief 用当前帧在地图里重定位（不改会话状态，纯查询）。
    *
-   * 首版恒返回 `kRelocalizationUnavailable`。写成「能调用但明确返回未实现」而不是
-   * 不提供接口：上层 `System` 的状态机需要这个分支存在，否则 P8 编排时还得回头
-   * 改接口签名。
+   * 单独暴露出来是为了让上层能在「自认为健康但其实跑飞」时主动校对，也让单测
+   * 可以直接验证重定位的判定口径而不用先制造一串失败帧。状态迁移仍由
+   * `process()` 独占——两个入口都能改状态的话，「谁把状态改回去的」会变成
+   * 只有日志能回答的问题。
    *
-   * @param input 保留形参，将来实现时用它做候选关键帧检索。
-   * @return 恒为会话级错误。
+   * @param input 至少需要 `features`、`map`、`camera`。
+   * @return 成功时为 `TrackResult`（`relocalized` 为 true，并带认回的关键帧编号）；
+   *         失败时为 `SessionError`：缺地图/相机模型或未认回都记
+   *         `kRelocalizationUnavailable`，具体原因在 `message` 里。
    */
   [[nodiscard]] SessionOutcome relocalize(const TrackInput& input) const;
 
@@ -150,10 +182,29 @@ class TrackingSession {
    */
   [[nodiscard]] TrackOutcome trackWithFallback(const TrackInput& input);
 
+  /**
+   * @brief 尝试一次重定位，成功时把状态清回 TRACKING。
+   *
+   * @param input 本帧输入（需要 features / map / camera）。
+   * @return 成功时的跟踪结果；失败时的会话级错误（具体原因写在 message 里）。
+   */
+  [[nodiscard]] SessionOutcome tryRelocalize(const TrackInput& input);
+
+  /**
+   * @brief 只做重定位计算，不碰任何成员状态。
+   *
+   * 拆出来的理由：`relocalize()`（公开，const）与 `tryRelocalize()`（内部，改状态）
+   * 的判定口径必须完全一致，否则单测验证的口径和实际跑的口径会悄悄分叉。
+   *
+   * @return 成功时为 `TrackResult`，失败时为 `SessionError`。
+   */
+  [[nodiscard]] SessionOutcome attemptRelocalize(const TrackInput& input) const;
+
   /// 记住成功位姿，供下一帧当后备初值。
   void rememberPose(const TrackResult& result);
 
   Tracker mTracker;
+  Relocalizer mRelocalizer;
   TrackingSessionConfig mConfig;
   TrackingState mState = TrackingState::kTracking;
   std::size_t mConsecutiveFailures = 0;

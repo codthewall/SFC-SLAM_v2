@@ -140,6 +140,8 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   // 局部地图 = 参考帧 + 共视邻居：只投影参考帧自己的点，会让可用地图点在换参考帧
   // 时断崖式缩水（946 → 253），内点数随之单调下跌直到 LOST。
   input.map = &map;
+  // 共视邻居的数量：局部地图越大越抗转头，但每帧匹配开销线性增长（见 Tracking.localMapKeyFrames）。
+  input.localMapKeyFrames = static_cast<std::size_t>(settings.tracking.localMapKeyFrames);
   // 把当前帧的米制深度图借给跟踪器：投影匹配只能约束两个自由度，实测深度是
   // 第三道门（见 tracking/depth_gate.h）。
   input.depthMeters = &frame.depthMeters;
@@ -153,7 +155,7 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
     ++framesFailed;
     report.status = FrameStatus::kLost;
     report.message = "跟踪丢失：连续 " + std::to_string(outcome.consecutiveFailures) +
-                     " 帧失败，等待重定位（首版未实现）";
+                     " 帧失败，正在逐帧尝试重定位";
     return report;
   }
   if (const auto* sessionError = std::get_if<tracking::SessionError>(&outcome.outcome)) {
@@ -176,6 +178,19 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   FrameReport report;
   report.inlierCount = result.inlierCount;
   ++framesTracked;
+  // 重定位认回：把参考关键帧切到认回的那一帧，并丢掉旧速度。
+  //
+  // 两件事缺一不可。参考帧不换：下一帧还在拿「丢失前的最后一帧」做投影，视野早已
+  // 不相交，会立刻再丢一次。速度不清：重定位等于「从别处接上」，之前的位移方向
+  // 与现在无关，留着它当零速假设只会把预测推到几十像素之外。
+  if (result.relocalized) {
+    if (map::KeyFrame* recovered = map.keyFrame(result.relocalizedKeyFrameId)) {
+      currentKeyFrame = recovered;
+    }
+    motionModel.reset();
+    spdlog::info("System: 时间戳 {:.3f} 重定位恢复，参考关键帧切换为 {}", frame.timestamp,
+                 result.relocalizedKeyFrameId);
+  }
   motionModel.update(frame.timestamp, result.pose);
   trajectory.push_back(TrajectoryEntry{frame.timestamp, result.pose});
 
@@ -184,9 +199,19 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   // 首版单线程：本帧处理完才可能开始建图，因此进入这里时建图一定空闲。
   input.localMappingIdle = true;
   input.trackedMapPoints = result.inlierCount;
-  input.referenceMapPoints = currentKeyFrame->observationCount();
+  // c2 的分母必须是「本帧真正能用的参考点」，不是参考关键帧建图时累计的观测总数。
+  //
+  // 用 observationCount() 时分母恒在 900–950（关键帧观测的是当时整片视野的点），
+  // 内点几十个 => 比值恒 0.1–0.4，恒低于 maxTrackedRatio(0.9)，于是「跟踪变弱」
+  // 这个条件永远成立，c2 形同虚设，插帧节奏完全由 maxFramesBetweenKeyFrames 决定。
+  // 用 candidateCount（局部地图规模）同样不对：它随共视邻居数量浮动到 700–1500，
+  // 实测把关键帧从 115 顶到 314、ATE 从 0.071 崩到 0.496。
+  // referenceVisibleCount 只数「参考帧自己的点里这一帧能投影出图的部分」，才是比值
+  // 该有的分母。
+  input.referenceMapPoints = result.referenceVisibleCount;
   input.inlierCount = result.inlierCount;
   input.correspondenceCount = result.correspondenceCount;
+  input.medianParallaxDeg = result.medianParallaxDeg;
 
   const tracking::KeyFrameDecision decision = decider.decide(input);
   // 漏斗计数：参考帧地图点到「可用对应」之间有三道门，恒等式
@@ -194,10 +219,11 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   // 位姿与几何，第二道查半径与阈值，第三道查匹配歧义与特征密度），只看到最终
   // 内点数时无法区分该动哪个参数。
   spdlog::debug(
-      "System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，特征 {}，参考点 {}，跳过投影 {}，"
+      "System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，特征 {}，候选 {}，参考点 {}，跳过投影 {}，"
       "跳过匹配 {}，比值拒 {}，深度拒 {}，冲突丢 {}，对应 {}，内点 {}）",
       frame.timestamp, decision.describe(), framesSinceLastKeyFrame,
-      features.keyPoints.size(), input.referenceMapPoints, result.skippedProjection,
+      features.keyPoints.size(), result.candidateCount, input.referenceMapPoints,
+      result.skippedProjection,
       result.skippedMatch, result.rejectedByRatio, result.rejectedByDepth, result.droppedConflict,
       result.correspondenceCount, result.inlierCount);
   if (!decision.insert) {

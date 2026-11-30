@@ -93,6 +93,23 @@ TEST(Settings, RejectsTooFewMinInliers) {
   ASSERT_NE(findError(errors, "Tracking.minInliers"), nullptr) << describeErrors(errors);
 }
 
+TEST(Settings, RejectsNegativeParallaxFloor) {
+  // 负的视差下限等于「任何视差都不够」，插帧会被自己永远否掉。
+  const std::string broken = replaceOnce(std::string(kValidConfig), "  keyFrameMinInlierCount: 20",
+                                         "  keyFrameMinInlierCount: 20\n"
+                                         "  keyFrameMinParallaxDeg: -1.0");
+  const SettingsErrors errors = loadErr(broken);
+  ASSERT_NE(findError(errors, "Tracking.keyFrameMinParallaxDeg"), nullptr) << describeErrors(errors);
+}
+
+TEST(Settings, RejectsNegativeLocalMapKeyFrames) {
+  // 0 合法（只用参考帧自己的点），负数没有意义。
+  const std::string broken = replaceOnce(std::string(kValidConfig), "  keyFrameMinInlierCount: 20",
+                                         "  keyFrameMinInlierCount: 20\n  localMapKeyFrames: -3");
+  const SettingsErrors errors = loadErr(broken);
+  ASSERT_NE(findError(errors, "Tracking.localMapKeyFrames"), nullptr) << describeErrors(errors);
+}
+
 TEST(Settings, RejectsEmptyDatasetPath) {
   const std::string broken =
       replaceOnce(std::string(kValidConfig), "  datasetPath: \"data/rgbd_dataset_freiburg1_xyz\"",

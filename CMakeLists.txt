@@ -150,6 +150,7 @@ add_library(sfc_tracking
   src/tracking/motion_model.cpp
   src/tracking/pnp_solver.cpp
   src/tracking/projection_match.cpp
+  src/tracking/relocalizer.cpp
   src/tracking/tracker.cpp
   src/tracking/tracking_session.cpp
 )
@@ -327,7 +328,9 @@ sfc_add_test(mapping
 # 拆两个源文件：反投影与跳过策略（test_initializer）跟失败路径与配置（..._errors）职责不同。
 # P6.2 追加 motion_model（恒速外推）与 tracker（PnP+BA 端到端）。
 # P6.3 追加 keyframe_decision（三条闸门与阈值边界）。
-# P6.4 追加 tracking_session（LOST 状态机与重定位占位）。
+# P6.4 追加 tracking_session（LOST 状态机与重定位）。
+# 2026-11-30 鲁棒性轮：追加 relocalizer（全局重定位）与 keyframe_decision_parallax
+# （c4 视差闸门）。decision 的两条闸门组职责不同，拆开也守住单文件 ≤400 行。
 sfc_add_test(tracking
   test/test_initializer.cpp
   test/test_initializer_errors.cpp
@@ -339,6 +342,8 @@ sfc_add_test(tracking
   test/test_tracker.cpp
   test/test_tracker_errors.cpp
   test/test_tracking_session.cpp
+  test/test_relocalizer.cpp
+  test/test_keyframe_decision_parallax.cpp
 )
 
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是

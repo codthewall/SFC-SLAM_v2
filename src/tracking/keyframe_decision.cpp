@@ -66,9 +66,12 @@ std::string KeyFrameDecision::describe() const {
     case KeyFrameDecisionReason::kTooFewInliers:
       text = "不插入：内点比例过低";
       break;
+    case KeyFrameDecisionReason::kTooLittleParallax:
+      text = "不插入：相对参考帧的视差不足，插帧三角化不出新点";
+      break;
   }
   text += "（跟踪比例 " + std::to_string(trackedRatio) + "，内点比例 " +
-          std::to_string(inlierRatio) + "）";
+          std::to_string(inlierRatio) + "，中位视差 " + std::to_string(medianParallaxDeg) + "°）";
   return text;
 }
 
@@ -92,12 +95,18 @@ KeyFrameDecider::KeyFrameDecider(KeyFrameDecisionConfig config) : mConfig(config
     throw std::invalid_argument("KeyFrameDecider: minInlierCount 必须大于等于 4，当前 " +
                                 std::to_string(mConfig.minInlierCount));
   }
+  // 视差下限只要求非负：0 表示关闭闸门，是合法的调试取值。
+  if (!(mConfig.minParallaxDeg >= 0.0)) {
+    throw std::invalid_argument("KeyFrameDecider: minParallaxDeg 必须非负（0 表示关闭视差闸门），当前 " +
+                                std::to_string(mConfig.minParallaxDeg));
+  }
 }
 
 KeyFrameDecision KeyFrameDecider::decide(const KeyFrameDecisionInput& input) const {
   KeyFrameDecision decision;
   decision.trackedRatio = ratioOf(input.trackedMapPoints, input.referenceMapPoints);
   decision.inlierRatio = ratioOf(input.inlierCount, input.correspondenceCount);
+  decision.medianParallaxDeg = input.medianParallaxDeg;
 
   // 两个插入理由：c2「跟踪变弱，需要新参考帧」与 c1b「太久没插了，给个保底」。
   const bool trackingWeak = trackingIsWeak(input, mConfig);
@@ -141,6 +150,20 @@ KeyFrameDecision KeyFrameDecider::decide(const KeyFrameDecisionInput& input) con
   if (input.inlierCount < mConfig.minInlierCount || input.correspondenceCount == 0 ||
       decision.inlierRatio < mConfig.minInlierRatio) {
     decision.reason = KeyFrameDecisionReason::kTooFewInliers;
+    return decision;
+  }
+  // c4：视差闸门。位姿可信只是「能插」，还得「插了有用」——基线不张开时三角化
+  // 出的点深度发散，插进去等于往地图里灌噪声。
+  //
+  // 两条豁免：
+  // - `medianParallaxDeg <= 0`：调用方没测视差（旧调用点/上游没接），不做否决，
+  //   否则一升级就把所有调用点的插帧全掐死。
+  // - `forcedByInterval`：相机可能真的静止（手持停留、桌面静止段），此时视差
+  //   恒为 0；若连强制路径也拦，地图会永久停在一个关键帧上，回环与 BA 都没有
+  //   新数据可吃。保底路径必须留着。
+  if (!forcedByInterval && input.medianParallaxDeg > 0.0 &&
+      input.medianParallaxDeg < mConfig.minParallaxDeg) {
+    decision.reason = KeyFrameDecisionReason::kTooLittleParallax;
     return decision;
   }
 
