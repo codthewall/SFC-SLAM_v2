@@ -47,7 +47,12 @@ std::optional<RadiusMatch> findRadiusMatch(const MatchContext& context,
   int secondDistance = std::numeric_limits<int>::max();
   std::size_t bestIndex = 0;
   for (std::size_t index = 0; index < context.features->keyPoints.size(); ++index) {
-    const Eigen::Vector2d delta = context.features->keyPoints[index].pixel - projected;
+    const features::KeyPoint& keyPoint = context.features->keyPoints[index];
+    // 层门先判：它比距离更便宜，也避免在粗匹配半径里把低层特征一并算进来。
+    if (keyPoint.level < context.minLevel) {
+      continue;
+    }
+    const Eigen::Vector2d delta = keyPoint.pixel - projected;
     const double squared = delta.squaredNorm();
     if (!(squared <= context.radiusSquared)) {
       continue;
@@ -74,6 +79,21 @@ std::optional<RadiusMatch> findRadiusMatch(const MatchContext& context,
   match.bestDistance = bestDistance;
   match.secondDistance = secondDistance;
   return match;
+}
+
+std::optional<RadiusMatch> findPyramidMatch(const PyramidMatchContext& context,
+                                            const cv::Mat& referenceDescriptor,
+                                            const Eigen::Vector2d& projected) {
+  const std::optional<RadiusMatch> fine =
+      findRadiusMatch(context.fine, referenceDescriptor, projected);
+  if (fine.has_value()) {
+    return fine;
+  }
+  // 细匹配找不到才动用粗匹配：粗匹配的位置误差更大（高层特征的像素坐标是
+  // 由该层放大回来的），能只当「兜底」就不要拿它替换一条已经够用的细匹配。
+  // 实测对照（fr1_desk2 全量）：改成「两路择优」会把 ATE 从 0.063 拉到 0.078，
+  // 因为高层候选凭更小的描述子距离挤掉了位置更准的低层候选。
+  return findRadiusMatch(context.coarse, referenceDescriptor, projected);
 }
 
 bool passesRatioTest(const RadiusMatch& match, double ratioTest) {

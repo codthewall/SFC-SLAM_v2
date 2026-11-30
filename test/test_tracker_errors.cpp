@@ -357,6 +357,27 @@ TEST(TrackerErrors, RejectsNegativeHammingLimit) {
   EXPECT_THROW(tracking::Tracker{config}, std::invalid_argument);
 }
 
+TEST(TrackerErrors, RejectsNonPositiveCoarseRadiusScale) {
+  tracking::TrackerConfig config;
+  config.coarseSearchRadiusScale = 0.0;
+  EXPECT_THROW(tracking::Tracker{config}, std::invalid_argument);
+}
+
+TEST(TrackerErrors, RejectsNegativeCoarseMinLevel) {
+  tracking::TrackerConfig config;
+  config.coarseMinLevel = -1;
+  EXPECT_THROW(tracking::Tracker{config}, std::invalid_argument);
+}
+
+/// 金字塔匹配默认关闭、粗匹配半径是细匹配的两倍：这两个默认值决定了全量探针
+/// 的可比性（打开会在 fr1_desk2 上把 ATE 从 0.0625 拉到 0.0855），必须有测试盯着。
+TEST(TrackerErrors, PyramidMatchDefaultsMatchThePlan) {
+  tracking::TrackerConfig config;
+  EXPECT_FALSE(config.pyramidMatchEnabled);
+  EXPECT_DOUBLE_EQ(config.coarseSearchRadiusScale, 2.0);
+  EXPECT_EQ(config.coarseMinLevel, 2);
+}
+
 /// 默认参数必须能构造出来：默认值越界是「开箱即坏」，比任何单点 bug 更严重。
 TEST(TrackerErrors, DefaultConfigConstructs) {
   EXPECT_NO_THROW(tracking::Tracker{});

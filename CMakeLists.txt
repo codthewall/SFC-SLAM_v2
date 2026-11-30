@@ -344,6 +344,7 @@ sfc_add_test(tracking
   test/test_tracking_session.cpp
   test/test_relocalizer.cpp
   test/test_keyframe_decision_parallax.cpp
+  test/test_tracking_pyramid.cpp
 )
 
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是

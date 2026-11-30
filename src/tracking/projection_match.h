@@ -62,6 +62,28 @@ struct MatchContext {
   /// 直接以「内点」身份参与解算，把位姿往错的方向拉。比值检验的做法是：
   /// 最近邻不够明显地优于次近邻时就整条丢弃——宁可少一个约束，不要一个假约束。
   double ratioTest = 0.0;
+  /// 只在这个金字塔层号及以上的特征里找候选（0 为原图，表示不设下限）。
+  ///
+  /// 粗匹配阶段用得上：高层（2–3 层）描述子对应更大的图像尺度，半径放宽以后
+  /// 仍能在「同一块纹理」里挑，而不是把旁边另一个角点当最近邻。
+  int minLevel = 0;
+};
+
+/**
+ * @brief 金字塔两阶段匹配的上下文：细匹配（原图尺度）与粗匹配（高层 + 大半径）。
+ *
+ * 为什么需要两阶段：跟踪失败的实测形态不是「匹配错了」，而是「匹配不到」——
+ * 快速平移或靠近时，真值特征的像素位移会超出一个 20 像素半径（desk2 第 149–167
+ * 帧那次塌方就是），此时单层半径内根本没有候选，`findRadiusMatch` 直接返回空，
+ * 该地图点连被比值检验否决的机会都没有。粗匹配把半径放大、只在高层特征里找；
+ * 高层描述子对尺度变化更宽容，先给出一条可能的对应，后面的比值检验与深度门
+ * 照旧裁决。粗匹配只在细匹配落空时启用，行为边界清晰：它只增不减匹配数。
+ */
+struct PyramidMatchContext {
+  /// 细匹配上下文（通常半径 = `searchRadiusPixels`，不筛层）。
+  MatchContext fine;
+  /// 粗匹配上下文（半径放大、只筛高层特征）。
+  MatchContext coarse;
 };
 
 /**
@@ -92,6 +114,24 @@ struct RadiusMatch {
 [[nodiscard]] std::optional<RadiusMatch> findRadiusMatch(const MatchContext& context,
                                                          const cv::Mat& referenceDescriptor,
                                                          const Eigen::Vector2d& projected);
+
+/**
+ * @brief 金字塔两阶段匹配：先用细匹配，细匹配找不到才回落到粗匹配。
+ *
+ * 顺序是「细优先」而不是「按描述子距离择优」，这一点有实测依据：在本项目
+ * fr1_desk2 全量 633 帧上，改成按距离择优会把 ATE 从 0.063 拉到 0.078——
+ * 高层特征的描述子对尺度更宽容，距离常比低层更小，但它是由该层放大回来的
+ * 像素坐标，位置精度更差，凭「距离更小」挤掉一条位置更准的细匹配是净损失。
+ * 所以粗匹配只承担一种职责：细匹配在半径内根本没有候选时补一条对应。
+ *
+ * @param context 细/粗两个上下文；粗匹配半径应大于细匹配。
+ * @param referenceDescriptor 参考帧里该地图点对应的描述子行。
+ * @param projected 该地图点在当前帧的投影位置。
+ * @return 细匹配优先；细匹配为空时返回粗匹配；两路都为空时返回空。
+ */
+[[nodiscard]] std::optional<RadiusMatch> findPyramidMatch(const PyramidMatchContext& context,
+                                                          const cv::Mat& referenceDescriptor,
+                                                          const Eigen::Vector2d& projected);
 
 /**
  * @brief Lowe 比值检验：最近邻是否明显优于次近邻。

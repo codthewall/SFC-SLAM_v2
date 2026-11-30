@@ -247,6 +247,12 @@ Tracker::Tracker(TrackerConfig config, std::shared_ptr<const optimization::Optim
   if (!(mConfig.matchRatioTest >= 0.0) || mConfig.matchRatioTest > 1.0) {
     throw std::invalid_argument("Tracker: matchRatioTest 必须落在 [0, 1]（0 表示关闭比值检验）");
   }
+  if (!(mConfig.coarseSearchRadiusScale > 0.0)) {
+    throw std::invalid_argument("Tracker: coarseSearchRadiusScale 必须为正");
+  }
+  if (mConfig.coarseMinLevel < 0) {
+    throw std::invalid_argument("Tracker: coarseMinLevel 不能为负");
+  }
 }
 
 Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
@@ -263,6 +269,17 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
   context.features = &input.features;
   context.radiusSquared = mConfig.searchRadiusPixels * mConfig.searchRadiusPixels;
   context.maxDistance = mConfig.maxHammingDistance;
+
+  // 粗匹配上下文：半径放大、只筛高层特征。关掉金字塔匹配时它不被使用，
+  // 但仍按「与细匹配相同」构造，避免把「关掉开关」变成另一条未测过的路径。
+  detail::PyramidMatchContext pyramid;
+  pyramid.fine = context;
+  pyramid.coarse = context;
+  if (mConfig.pyramidMatchEnabled) {
+    const double coarseRadius = mConfig.searchRadiusPixels * mConfig.coarseSearchRadiusScale;
+    pyramid.coarse.radiusSquared = coarseRadius * coarseRadius;
+    pyramid.coarse.minLevel = mConfig.coarseMinLevel;
+  }
 
   // 阶段一：每个候选点各自提一个「最近邻 + 次近邻」，过不了比值检验的直接丢。
   //
@@ -296,8 +313,8 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
       ++result.referenceVisibleCount;
     }
 
-    const std::optional<detail::RadiusMatch> match = detail::findRadiusMatch(
-        context, descriptors.row(static_cast<int>(candidate.featureIndex)), *projected);
+    const std::optional<detail::RadiusMatch> match = detail::findPyramidMatch(
+        pyramid, descriptors.row(static_cast<int>(candidate.featureIndex)), *projected);
     if (!match.has_value()) {
       ++result.skippedMatch;
       continue;

@@ -108,6 +108,26 @@ struct TrackerConfig {
    */
   double matchRatioTest = 0.75;
   /**
+   * 金字塔两阶段匹配开关（默认关闭）。
+   *
+   * 关掉时行为与单层搜索完全一致：只在 `searchRadiusPixels` 半径内、不分层找。
+   * 打开时，细匹配半径内没有候选的地图点会再在「`coarseSearchRadiusScale` 倍半径
+   * + 只在 `coarseMinLevel` 层及以上」的范围里找一次。
+   *
+   * 为什么默认关：计划 P1-2 的假设在本项目唯一可评测的序列上是**反证**的——
+   * fr1_desk2 全量 633 帧对照，单层 ATE 0.062528，粗匹配兜底 0.085540
+   * （RPE 旋转 0.592→0.836），改「按距离择优」是 0.077853。高层特征的像素坐标
+   * 由该层放大回来，位置精度差，补进来的对应会以「像但投不准」的形态进 PnP 与
+   * 后续 BA，代价超过它补回的那点匹配数，wall 还从 38 s 涨到 51 s。
+   * 保留开关是因为 fast motion 更强的序列（fr2/fr3）上结论可能不同，但必须先有
+   * 数据集再谈默认值。
+   */
+  bool pyramidMatchEnabled = false;
+  /// 粗匹配半径相对 `searchRadiusPixels` 的倍数。
+  double coarseSearchRadiusScale = 2.0;
+  /// 粗匹配只在这个金字塔层号及以上的特征里找候选（0 表示不筛层）。
+  int coarseMinLevel = 2;
+  /**
    * 深度一致性门：用当前帧实测深度否决「投影对、深度错」的对应（RGB-D 专有）。
    *
    * 2D 重投影只约束两个自由度，错配可以既像又投得准；实测深度是第三个自由度，
