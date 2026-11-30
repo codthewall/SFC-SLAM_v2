@@ -10,6 +10,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "mapping/local_match.h"
 #include "utils/se3.h"
 
 namespace sfc_slam::mapping {
@@ -134,14 +135,7 @@ std::vector<map::MapPoint*> collectPoints(map::Map& map, const Window& window,
   return points;
 }
 
-/// 组装后的求解器输入；`mapFrames` 与 `frames` 一一对应。
-struct BaInput {
-  std::vector<LocalBaFrame> mapFrames;
-  std::vector<BaFrame> frames;
-  std::vector<BaPoint> points;
-  std::vector<BaObservation> observations;
-  std::vector<map::MapPoint*> mapPoints;
-};
+using BaInput = LocalBaSnapshot;
 
 void appendFrames(const std::vector<map::KeyFrame*>& source, bool fixed, std::uint64_t pinnedId,
                   BaInput& input) {
@@ -177,6 +171,15 @@ void appendObservations(const map::KeyFrame& frame, std::size_t frameIndex,
     observation.frameIndex = frameIndex;
     observation.pointIndex = pointSlot->second;
     observation.pixel = frameFeatures.keyPoints[*featureIndex].pixel;
+    // 建图帧自带深度图：取该像素的实测深度随观测一起送进 BA，
+    // 让求解器能沿视线方向约束这个点（重投影对该方向完全不敏感）。
+    if (!frame.depthMeters().empty()) {
+      const std::optional<double> measured =
+          detail::depthAtPixel(frame.depthMeters(), observation.pixel);
+      if (measured.has_value()) {
+        observation.measuredDepthMeters = *measured;
+      }
+    }
     input.observations.push_back(observation);
   }
 }
@@ -272,6 +275,15 @@ LocalBaSummary commitResult(const BaInput& input, const OptimizationResult& resu
   return summary;
 }
 
+/// 两个位姿是否逐元素相同（用于判断「求解期间有没有别人写过」）。
+bool sameTransform(const utils::Mat4& lhs, const utils::Mat4& rhs) {
+  return (lhs - rhs).cwiseAbs().maxCoeff() < 1e-9;
+}
+
+bool samePoint(const Eigen::Vector3d& lhs, const Eigen::Vector3d& rhs) {
+  return (lhs - rhs).cwiseAbs().maxCoeff() < 1e-9;
+}
+
 void logSummary(std::uint64_t keyFrameId, const LocalBaSummary& summary) {
   std::size_t freeFrameCount = 0;
   for (const LocalBaFrame& entry : summary.window) {
@@ -298,6 +310,32 @@ std::string validateLocalBaConfig(const LocalBaConfig& config) {
 LocalBaOutcome adjustLocalMap(map::Map& map, map::KeyFrame& keyFrame,
                               const optimization::Optimizer& optimizer,
                               const LocalBaConfig& config) {
+  // 同步路径 = 装配（主线程）→ 求解 → 写回（主线程），与异步路径共用同一套
+  // 快照与写回代码，两条路的语义（尤其「过期就不写」）不会分叉。
+  LocalBaSnapshotOutcome captured = captureLocalBaSnapshot(map, keyFrame, config);
+  if (const auto* error = std::get_if<OptimizationError>(&captured); error != nullptr) {
+    return *error;
+  }
+  const LocalBaSnapshot& snapshot = std::get<LocalBaSnapshot>(captured);
+
+  const optimization::BaOutcome outcome = optimizer.localBundleAdjustment(
+      *snapshot.camera, snapshot.frames, snapshot.points, snapshot.observations);
+  if (const auto* error = std::get_if<OptimizationError>(&outcome); error != nullptr) {
+    // 优化器的错误原样透出：它的错误码比这里新编一套更有诊断价值。
+    spdlog::warn("LocalBA: 关键帧 {} 的局部优化失败：{}", keyFrame.id(), error->describe());
+    return *error;
+  }
+  LocalBaApplyReport applied =
+      applyLocalBaSolution(snapshot, std::get<OptimizationResult>(outcome), keyFrame.id());
+  if (!applied.accepted) {
+    return makeError(OptimizationErrorCode::kSolverFailure, "LocalBA: " + applied.message);
+  }
+  return applied.summary;
+}
+
+
+LocalBaSnapshotOutcome captureLocalBaSnapshot(map::Map& map, map::KeyFrame& keyFrame,
+                                             const LocalBaConfig& config) {
   const std::string invalid = validateLocalBaConfig(config);
   if (!invalid.empty()) {
     return makeError(OptimizationErrorCode::kInvalidConfig, "LocalBA: " + invalid);
@@ -314,33 +352,89 @@ LocalBaOutcome adjustLocalMap(map::Map& map, map::KeyFrame& keyFrame,
   std::size_t droppedUnderConstrained = 0;
   const std::vector<map::MapPoint*> points =
       collectPoints(map, window, config.minObservationsPerPoint, droppedUnderConstrained);
-  const BaInput input = buildInput(window, points, config);
-  if (input.observations.empty()) {
+  LocalBaSnapshot snapshot = buildInput(window, points, config);
+  snapshot.camera = camera;
+  snapshot.droppedUnderConstrainedPoints = droppedUnderConstrained;
+  snapshot.posesAtCapture.reserve(snapshot.frames.size());
+  for (const optimization::BaFrame& frame : snapshot.frames) {
+    snapshot.posesAtCapture.push_back(frame.pose);
+  }
+  snapshot.positionsAtCapture.reserve(snapshot.points.size());
+  for (const optimization::BaPoint& point : snapshot.points) {
+    snapshot.positionsAtCapture.push_back(point.position);
+  }
+  if (snapshot.observations.empty()) {
     return makeError(OptimizationErrorCode::kTooFewObservations,
                      "LocalBA: 局部窗口里没有可用观测（自由帧 " +
                          std::to_string(window.freeFrames.size()) + "，固定帧 " +
                          std::to_string(window.fixedFrames.size()) + "，地图点 " +
                          std::to_string(points.size()) + "）");
   }
+  return snapshot;
+}
 
-  const optimization::BaOutcome outcome =
-      optimizer.localBundleAdjustment(*camera, input.frames, input.points, input.observations);
-  if (const auto* error = std::get_if<OptimizationError>(&outcome); error != nullptr) {
-    // 优化器的错误原样透出：它的错误码比这里新编一套更有诊断价值。
-    spdlog::warn("LocalBA: 关键帧 {} 的局部优化失败：{}", keyFrame.id(), error->describe());
-    return *error;
-  }
-  const OptimizationResult& result = std::get<OptimizationResult>(outcome);
-  const std::optional<OptimizationError> rejected = validateResult(input, result);
+LocalBaApplyReport applyLocalBaSolution(const LocalBaSnapshot& snapshot,
+                                        const optimization::OptimizationResult& result,
+                                        std::uint64_t keyFrameId) {
+  LocalBaApplyReport report;
+  const std::optional<OptimizationError> rejected = validateResult(snapshot, result);
   if (rejected.has_value()) {
-    spdlog::error("LocalBA: 关键帧 {} 的局部优化结果被丢弃：{}", keyFrame.id(),
-                  rejected->describe());
-    return *rejected;
+    report.message = rejected->describe();
+    spdlog::error("LocalBA: 关键帧 {} 的局部优化结果被丢弃：{}", keyFrameId, report.message);
+    return report;
   }
 
-  const LocalBaSummary summary = commitResult(input, result, droppedUnderConstrained);
-  logSummary(keyFrame.id(), summary);
-  return summary;
+  report.summary.observationCount = snapshot.observations.size();
+  report.summary.droppedUnderConstrainedPoints = snapshot.droppedUnderConstrainedPoints;
+  report.summary.initialChi2 = result.initialChi2;
+  report.summary.finalChi2 = result.finalChi2;
+  report.summary.iterations = result.iterations;
+  report.summary.converged = result.converged;
+  report.summary.skippedObservations = result.skippedObservations;
+
+  for (std::size_t index = 0; index < snapshot.mapFrames.size(); ++index) {
+    const LocalBaFrame& entry = snapshot.mapFrames[index];
+    map::KeyFrame* frame = entry.keyFrame;
+    if (frame == nullptr || frame->isBad()) {
+      ++report.staleFrames;
+      continue;
+    }
+    if (entry.fixed) {
+      report.summary.window.push_back(entry);
+      continue;
+    }
+    // 求解期间位姿被别人改过：这份解是基于旧位姿算的，写回会覆盖更新的结果。
+    if (!sameTransform(frame->pose(), snapshot.posesAtCapture[index])) {
+      ++report.staleFrames;
+      continue;
+    }
+    frame->setPose(result.poses[index]);
+    report.summary.window.push_back(entry);
+    ++report.appliedFrames;
+  }
+  for (std::size_t index = 0; index < snapshot.mapPoints.size(); ++index) {
+    map::MapPoint* point = snapshot.mapPoints[index];
+    if (point == nullptr || point->isBad()) {
+      ++report.stalePoints;
+      continue;
+    }
+    if (!samePoint(point->position(), snapshot.positionsAtCapture[index])) {
+      ++report.stalePoints;
+      continue;
+    }
+    point->setPosition(result.points[index]);
+    report.summary.windowPoints.push_back(point);
+    ++report.appliedPoints;
+  }
+
+  report.accepted = report.appliedFrames + report.appliedPoints > 0;
+  if (!report.accepted) {
+    report.message = "解已过期：" + std::to_string(report.staleFrames) + " 帧 / " +
+                     std::to_string(report.stalePoints) + " 点在此期间已被改动";
+    return report;
+  }
+  logSummary(keyFrameId, report.summary);
+  return report;
 }
 
 }  // namespace sfc_slam::mapping

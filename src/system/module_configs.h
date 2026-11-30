@@ -27,6 +27,7 @@
 #include "mapping/local_culling.h"
 #include "mapping/local_fuse.h"
 #include "mapping/local_mapper.h"
+#include "mapping/global_ba.h"
 #include "mapping/loop_detector.h"
 #include "optimization/optimizer.h"
 #include "tracking/initializer.h"
@@ -73,6 +74,19 @@ struct ModuleConfigs {
   bool loopClosureEnabled = false;
   /// 位姿图求解参数（复用优化器段的迭代/收敛/阻尼）。
   optimization::OptimizerConfig poseGraph;
+  /// 全局 BA 参数：整段数据跑完后对全图（位姿 + 点）优化一次。
+  ///
+  /// 与局部 BA 的分工写在 mapping/global_ba.h 的文件头：局部 BA 负责窗口内自洽，
+  /// 全局 BA 负责把各窗口之间的低频误差重新分配。它只带一次迭代开销（离线），
+  /// 但会改写已经写出的轨迹，所以只在 shutdown 里调用一次。
+  mapping::GlobalBaConfig globalBa;
+  /// 是否在 shutdown 时执行全局 BA 精化。
+  ///
+  /// 默认开。关掉它的唯一理由是「要复现未精化的旧轨迹」——例如对比同一份代码
+  /// 在精化前后的 ATE，或者怀疑全局 BA 把某段改坏了要一次 A/B。
+  bool globalBaEnabled = true;
+  /// 局部 BA 挪到后台线程（见 mapping/async_local_ba.h）。
+  bool asyncLocalBaEnabled = true;
   /// 数据源参数。
   io::TumRgbdSourceConfig source;
 };

@@ -123,6 +123,11 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
     return report;
   }
 
+  // 跟踪前先把后台算完的局部解写回：否则这一窗口的后 10 帧都在拿未优化的点做匹配，
+  // 等于把 BA 的收益推迟到下一次插帧才吃到。
+  if (asyncBa != nullptr) {
+    asyncBa->applyReady();
+  }
   const std::optional<utils::Mat4> predicted = motionModel.predict(frame.timestamp);
   tracking::TrackInput input;
   input.timestamp = frame.timestamp;
@@ -135,6 +140,9 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   // 局部地图 = 参考帧 + 共视邻居：只投影参考帧自己的点，会让可用地图点在换参考帧
   // 时断崖式缩水（946 → 253），内点数随之单调下跌直到 LOST。
   input.map = &map;
+  // 把当前帧的米制深度图借给跟踪器：投影匹配只能约束两个自由度，实测深度是
+  // 第三道门（见 tracking/depth_gate.h）。
+  input.depthMeters = &frame.depthMeters;
 
   const tracking::SessionResult outcome = [&] {
     const ScopedStageTimer stage(timings.trackMillis);
@@ -181,14 +189,17 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   input.correspondenceCount = result.correspondenceCount;
 
   const tracking::KeyFrameDecision decision = decider.decide(input);
-  // 漏斗计数：参考帧地图点到「可用对应」之间有两道门，恒等式
-  // 参考点 = 跳过投影 + 跳过匹配 + 对应。两者修法不同（前者查位姿与几何，
-  // 后者查半径、阈值与特征密度），只看到最终内点数时无法区分。
+  // 漏斗计数：参考帧地图点到「可用对应」之间有三道门，恒等式
+  // 候选 = 跳过投影 + 跳过匹配 + 比值拒 + 冲突丢 + 对应。三者修法不同（第一道查
+  // 位姿与几何，第二道查半径与阈值，第三道查匹配歧义与特征密度），只看到最终
+  // 内点数时无法区分该动哪个参数。
   spdlog::debug(
-      "System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，参考点 {}，跳过投影 {}，跳过匹配 {}，"
-      "对应 {}，内点 {}）",
-      frame.timestamp, decision.describe(), framesSinceLastKeyFrame, input.referenceMapPoints,
-      result.skippedProjection, result.skippedMatch, result.correspondenceCount, result.inlierCount);
+      "System: 时间戳 {:.3f} 关键帧判定 {}（帧数 {}，特征 {}，参考点 {}，跳过投影 {}，"
+      "跳过匹配 {}，比值拒 {}，深度拒 {}，冲突丢 {}，对应 {}，内点 {}）",
+      frame.timestamp, decision.describe(), framesSinceLastKeyFrame,
+      features.keyPoints.size(), input.referenceMapPoints, result.skippedProjection,
+      result.skippedMatch, result.rejectedByRatio, result.rejectedByDepth, result.droppedConflict,
+      result.correspondenceCount, result.inlierCount);
   if (!decision.insert) {
     ++framesSinceLastKeyFrame;
     report.status = FrameStatus::kTracked;

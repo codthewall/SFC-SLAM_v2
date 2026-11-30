@@ -13,6 +13,10 @@
 #include "map/map_point.h"
 #include "optimization/optimizer.h"
 
+namespace sfc_slam::camera {
+class Camera;
+}
+
 namespace sfc_slam::mapping {
 
 /**
@@ -103,5 +107,63 @@ using LocalBaOutcome = std::variant<LocalBaSummary, optimization::OptimizationEr
  * @brief 校验参数；合法返回空字符串。
  */
 [[nodiscard]] std::string validateLocalBaConfig(const LocalBaConfig& config);
+
+/**
+ * @brief 局部 BA 的一份快照：装配时刻的位姿、点位置与观测。
+ *
+ * 存在的理由是**把求解挪到别的线程**。地图对象（`KeyFrame` / `MapPoint`）本身
+ * 没有任何锁，装配与写回都只能在主线程做；求解只碰这份纯数据副本，因此后台线程
+ * 完全不需要访问地图。`mapFrames` / `mapPoints` 在写回时用来把解对回对象，
+ * `posesAtCapture` / `positionsAtCapture` 用来判断「这份快照是不是已经过期」。
+ */
+struct LocalBaSnapshot {
+  std::vector<LocalBaFrame> mapFrames;       ///< 与 `frames` 一一对应的写回目标
+  std::vector<map::MapPoint*> mapPoints;     ///< 与 `points` 一一对应的写回目标
+  std::vector<optimization::BaFrame> frames;
+  std::vector<optimization::BaPoint> points;
+  std::vector<optimization::BaObservation> observations;
+  std::vector<utils::Mat4> posesAtCapture;   ///< 装配时各帧位姿（过期判定用）
+  std::vector<Eigen::Vector3d> positionsAtCapture;  ///< 装配时各点位置（过期判定用）
+  /// 装配前因窗口内观测不足而被排除的点数（只进统计，不参与求解）。
+  std::size_t droppedUnderConstrainedPoints = 0;
+  /// 相机模型（属于地图外部、生命周期比快照长）；后台线程求解时要用它。
+  const camera::Camera* camera = nullptr;
+};
+
+/// 快照装配结果：成功给出快照，失败给出原因。
+using LocalBaSnapshotOutcome = std::variant<LocalBaSnapshot, optimization::OptimizationError>;
+
+/**
+ * @brief 在主线程装配一份局部 BA 快照（不做求解、不写地图）。
+ *
+ * @param map 地图；只读。
+ * @param keyFrame 刚插入的关键帧，必须已属于 `map` 且带相机模型。
+ * @param config 参数。
+ * @return 快照，或装配失败的原因（配置非法、关键帧不属于地图、窗口内没有观测）。
+ */
+[[nodiscard]] LocalBaSnapshotOutcome captureLocalBaSnapshot(map::Map& map,
+                                                            map::KeyFrame& keyFrame,
+                                                            const LocalBaConfig& config = {});
+
+/// 写回结果：被采纳时 `summary` 有效；过期项单独计数而不是整体放弃。
+struct LocalBaApplyReport {
+  bool accepted = false;      ///< 解通过校验并至少写回了一项
+  std::string message;        ///< 未采纳的原因
+  LocalBaSummary summary;     ///< 采纳时的统计（chi2、迭代次数、窗口）
+  std::size_t staleFrames = 0;  ///< 求解期间被剔除或已被别的写入改过、因而跳过的帧
+  std::size_t stalePoints = 0;  ///< 同上，地图点
+  std::size_t appliedFrames = 0;  ///< 实际写回的帧数
+  std::size_t appliedPoints = 0;  ///< 实际写回的点数
+};
+
+/**
+ * @brief 把求解结果写回地图（主线程调用）。
+ *
+ * 异步求解期间地图可能被剔除过：被标坏的帧/点、或者位姿/位置已经不等于快照值的
+ * 对象，一律跳过而不是硬写——写回一个基于旧地图的解，比不写回更糟。
+ */
+[[nodiscard]] LocalBaApplyReport applyLocalBaSolution(const LocalBaSnapshot& snapshot,
+                                                      const optimization::OptimizationResult& result,
+                                                      std::uint64_t keyFrameId = 0);
 
 }  // namespace sfc_slam::mapping

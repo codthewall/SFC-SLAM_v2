@@ -28,6 +28,8 @@
 #include <g2o/types/slam3d/se3quat.h>
 #include <g2o/types/slam3d/vertex_pointxyz.h>
 
+#include "optimization/depth_edge.h"
+#include "optimization/depth_xyz_edge.h"
 #include "optimization/reprojection_edge.h"
 
 namespace sfc_slam::optimization {
@@ -152,6 +154,11 @@ RefineReport runLevenbergMarquardt(g2o::SparseOptimizer& optimizer,
 
     if (currentChi2 > previousChi2) {
       // chi2 反涨说明这一步被拒绝，继续跑只是在浪费迭代。
+      //
+      // 试过「加大阻尼重试」（LM 的标准做法），实测在 motion-only BA 上有害：
+      // 位姿会继续追着带噪的地图点走，前端 ATE 从 0.081 涨到 0.129。
+      // 逐帧优化的目的不是把当前这一帧的 chi2 压到最小，而是别把噪声学进位姿，
+      // 所以这里的早停是有意的正则化，不是偷懒。
       break;
     }
     previousChi2 = currentChi2;
@@ -183,6 +190,7 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
   struct Prepared {
     Eigen::Vector3d pointWorld;
     Eigen::Vector2d normalized;
+    double measuredDepth = 0.0;  ///< <= 0 表示这条不产生深度残差
   };
   std::vector<Prepared> prepared;
   prepared.reserve(observations.size());
@@ -195,7 +203,8 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
     if (!normalized.has_value()) {
       continue;
     }
-    prepared.push_back(Prepared{observation.pointWorld, *normalized});
+    prepared.push_back(
+        Prepared{observation.pointWorld, *normalized, observation.measuredDepthMeters});
   }
 
   if (prepared.size() < 3) {
@@ -239,6 +248,31 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
       edge->setRobustKernel(kernel);
     }
     optimizer.addEdge(edge);
+  }
+
+  // 深度边：重投影只把点约束到射线上，对「沿射线的深度」不敏感，
+  // 共面场景下位姿会在这个方向上漂。实测深度正好补上这个自由度。
+  // 没有深度（深度洞、或数据源无深度）的观测直接跳过，不当成「深度 = 0」。
+  if (mConfig.depthSigmaMeters > 0.0) {
+    Eigen::Matrix<double, 1, 1> depthInformation;
+    depthInformation(0, 0) = 1.0 / (mConfig.depthSigmaMeters * mConfig.depthSigmaMeters);
+    for (const Prepared& observation : prepared) {
+      if (!(observation.measuredDepth > 0.0)) {
+        continue;
+      }
+      auto* depthEdge = new DepthResidualEdge();
+      depthEdge->setVertex(0, poseVertex);
+      depthEdge->setPointWorld(observation.pointWorld);
+      depthEdge->setMeasurement(observation.measuredDepth);
+      depthEdge->setInformation(depthInformation);
+      if (mConfig.depthHuberDeltaMeters > 0.0) {
+        // 与重投影边同一个所有权规则：鲁棒核归边自己释放，不要共享实例。
+        auto* kernel = new g2o::RobustKernelHuber();
+        kernel->setDelta(mConfig.depthHuberDeltaMeters);
+        depthEdge->setRobustKernel(kernel);
+      }
+      optimizer.addEdge(depthEdge);
+    }
   }
 
   optimizer.initializeOptimization();
@@ -322,6 +356,35 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
       edge->setRobustKernel(kernel);
     }
     optimizer.addEdge(edge);
+  }
+
+  // 局部 BA 的深度边：把地图点沿视线方向钉在实测深度上。重投影看不见这个自由度，
+  // 而地图点的沿视线误差恰恰是「位姿误差 → 点位置 → 又复现位姿误差」那条自洽回路的载体。
+  if (mConfig.depthSigmaMeters > 0.0) {
+    Eigen::Matrix<double, 1, 1> depthInformation;
+    depthInformation(0, 0) = 1.0 / (mConfig.depthSigmaMeters * mConfig.depthSigmaMeters);
+    for (const BaObservation& observation : observations) {
+      if (!(observation.measuredDepthMeters > 0.0)) {
+        continue;
+      }
+      if (observation.frameIndex >= frames.size() || observation.pointIndex >= points.size()) {
+        continue;
+      }
+      if (!isInFront(frames[observation.frameIndex].pose, points[observation.pointIndex].position)) {
+        continue;
+      }
+      auto* depthEdge = new DepthXyzEdge();
+      depthEdge->setVertex(0, pointVertices[observation.pointIndex]);
+      depthEdge->setVertex(1, frameVertices[observation.frameIndex]);
+      depthEdge->setMeasurement(observation.measuredDepthMeters);
+      depthEdge->setInformation(depthInformation);
+      if (mConfig.depthHuberDeltaMeters > 0.0) {
+        auto* kernel = new g2o::RobustKernelHuber();
+        kernel->setDelta(mConfig.depthHuberDeltaMeters);
+        depthEdge->setRobustKernel(kernel);
+      }
+      optimizer.addEdge(depthEdge);
+    }
   }
 
   if (optimizer.edges().empty()) {

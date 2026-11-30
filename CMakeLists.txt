@@ -123,6 +123,8 @@ target_link_libraries(sfc_map PUBLIC
 add_library(sfc_optimization
   src/optimization/optimizer.cpp
   src/optimization/reprojection_edge.cpp
+  src/optimization/depth_edge.cpp
+  src/optimization/depth_xyz_edge.cpp
   src/optimization/g2o_optimizer.cpp
   src/optimization/pose_graph.cpp
 )
@@ -141,6 +143,7 @@ target_link_libraries(sfc_optimization PUBLIC
 # tracking：跟踪与初始化。初始化需要 map（写关键帧/地图点）与 camera（去畸变），
 # 跟踪需要 optimization（motion-only BA 精化）与 opencv_calib3d（solvePnPRansac）。
 add_library(sfc_tracking
+  src/tracking/depth_gate.cpp
   src/tracking/initializer.cpp
   src/tracking/keyframe_decision.cpp
   src/tracking/local_map.cpp
@@ -172,7 +175,9 @@ target_link_libraries(sfc_tracking PUBLIC
 # 需要 optimization（localBundleAdjustment），所以 P7.2 起这个目标链上 sfc_optimization。
 # P7.3 的 local_culling 只用 map 的读写接口与共视图，不引入新依赖。
 add_library(sfc_mapping
-  src/mapping/local_ba.cpp
+  src/mapping/global_ba.cpp
+  src/mapping/async_local_ba.cpp
+    src/mapping/local_ba.cpp
   src/mapping/local_culling.cpp
   src/mapping/local_fuse.cpp
   src/mapping/local_match.cpp
@@ -205,6 +210,7 @@ add_library(sfc_system
   src/system/system_frame.cpp
   src/system/stage_timings.cpp
   src/system/system_mapping.cpp
+  src/system/trajectory_correction.cpp
 )
 # 三份 system*.cpp 按调用频率切分：对外接口（一次运行一次）、逐帧流水线（每帧
 # 一次）、关键帧级建图（几十帧一次）。三者共享 system_impl.h 里的同一份 Impl。
@@ -279,6 +285,7 @@ sfc_add_test(optimization
   test/test_reprojection_edge.cpp
   test/test_optimizer.cpp
   test/test_optimizer_ba.cpp
+  test/test_optimization_depth.cpp
   test/test_optimization_pose_graph.cpp
 )
 # system：P8.1 的集成测试。按「主线 / 轨迹 / 接线 / 配置」拆四个源文件：
@@ -290,6 +297,7 @@ sfc_add_test(system
   test/test_system_config.cpp
   test/test_system_module_configs.cpp
   test/test_system_stage_timings.cpp
+  test/test_system_trajectory_correction.cpp
 )
 
 # mapping：三角化几何（test_triangulation*）与局部建图编排（test_local_mapper*）职责不同。
@@ -306,11 +314,13 @@ sfc_add_test(mapping
   test/test_local_mapper_config.cpp
   test/test_mapping_depth_points.cpp
   test/test_local_fuse.cpp
+  test/test_mapping_async_ba.cpp
   test/test_local_ba.cpp
   test/test_local_culling_decisions.cpp
   test/test_local_culling.cpp
   test/test_mapping_loop_detector.cpp
   test/test_mapping_loop_closure.cpp
+  test/test_mapping_global_ba.cpp
 )
 
 # tracking 目前只有初始化；P6.2 起 tracker / motion_model 的测试一起归到这个目标。
@@ -323,6 +333,8 @@ sfc_add_test(tracking
   test/test_initializer_errors.cpp
   test/test_keyframe_decision.cpp
   test/test_tracking_local_map.cpp
+  test/test_tracking_assignment.cpp
+  test/test_tracking_depth.cpp
   test/test_motion_model.cpp
   test/test_tracker.cpp
   test/test_tracker_errors.cpp

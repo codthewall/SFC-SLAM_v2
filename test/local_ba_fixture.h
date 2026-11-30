@@ -54,13 +54,10 @@ inline bool visibleWithMargin(const camera::Camera& camera, const utils::Mat4& p
  * 只保留**所有帧**都看得见的点：局部 BA 要求各帧的特征索引对齐到同一个世界点，
  * 任何一帧漏掉都会让 `featureIndexOf` 在该帧查不到，观测凭空少一条。
  */
-inline TimelineRig makeTimelineRig(std::size_t frameCount, std::size_t pointCount,
-                                   double frameStepMeters = 0.15) {
+inline TimelineRig makeRig(const std::vector<utils::Mat4>& truthPoses, std::size_t pointCount) {
   TimelineRig rig;
-  for (std::size_t index = 0; index < frameCount; ++index) {
-    const double offset = frameStepMeters * static_cast<double>(index);
-    rig.truthPoses.push_back(makePose(0.0, 0.0, 0.0, Eigen::Vector3d(offset, 0.0, 0.0)));
-  }
+  rig.truthPoses = truthPoses;
+  const std::size_t frameCount = rig.truthPoses.size();
 
   const double margin = 20.0;
   DeterministicRandom random(31415926u);
@@ -115,6 +112,31 @@ inline TimelineRig makeTimelineRig(std::size_t frameCount, std::size_t pointCoun
     rig.frameFeatures.push_back(std::move(frameFeatures));
   }
   return rig;
+}
+
+/// 沿 x 轴平移的时间线场景（所有帧都看得见同一批点）。
+inline TimelineRig makeTimelineRig(std::size_t frameCount, std::size_t pointCount,
+                                   double frameStepMeters = 0.15) {
+  std::vector<utils::Mat4> truthPoses;
+  truthPoses.reserve(frameCount);
+  for (std::size_t index = 0; index < frameCount; ++index) {
+    const double offset = frameStepMeters * static_cast<double>(index);
+    truthPoses.push_back(makePose(0.0, 0.0, 0.0, Eigen::Vector3d(offset, 0.0, 0.0)));
+  }
+  return makeRig(truthPoses, pointCount);
+}
+
+/// 边走边转的相机轨迹：旋转让 6 自由度都受到约束，避免「纯平移直列」的弱几何。
+inline TimelineRig makeYawingRig(std::size_t frameCount, std::size_t pointCount,
+                                 double frameStepMeters = 0.12, double yawStepRadians = 0.12) {
+  std::vector<utils::Mat4> truthPoses;
+  truthPoses.reserve(frameCount);
+  for (std::size_t index = 0; index < frameCount; ++index) {
+    const double offset = frameStepMeters * static_cast<double>(index);
+    truthPoses.push_back(
+        makePose(0.0, 0.0, yawStepRadians * static_cast<double>(index), Eigen::Vector3d(offset, 0.0, 0.0)));
+  }
+  return makeRig(truthPoses, pointCount);
 }
 
 /// 建进地图后返回的句柄，顺序与 `TimelineRig` 一致。

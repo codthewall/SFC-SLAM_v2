@@ -27,6 +27,8 @@
 
 #include "map/key_frame.h"
 #include "map/map.h"
+#include "mapping/global_ba.h"
+#include "optimization/g2o_optimizer.h"
 #include "mapping/local_ba.h"
 #include "mapping/local_culling.h"
 #include "mapping/local_fuse.h"
@@ -36,6 +38,7 @@
 #include "optimization/optimizer.h"
 #include "system/system.h"
 #include "system/stage_timings.h"
+#include "system/trajectory_correction.h"
 #include "system/system_impl.h"
 #include "utils/se3.h"
 
@@ -77,13 +80,32 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
   }();
 
   if (!triangulated.created.empty()) {
-    const mapping::LocalBaOutcome adjusted = [&] {
-      const ScopedStageTimer stage(timings.baMillis);
-      return mapping::adjustLocalMap(map, keyFrame, *optimizer, configs.localBa);
-    }();
-    if (const auto* error = std::get_if<optimization::OptimizationError>(&adjusted)) {
-      spdlog::warn("System: 关键帧 {} 的局部优化失败，保留三角化结果：{}", keyFrame.id(),
-                   error->describe());
+    if (asyncBa != nullptr) {
+      // 先把上一轮算完的解写回，再装配这一轮的快照：否则快照会踩着未写回的地图，
+      // 而 applyLocalBaSolution 会把它当「已过期」整份丢掉。
+      asyncBa->applyReady();
+      const mapping::LocalBaSnapshotOutcome captured =
+          mapping::captureLocalBaSnapshot(map, keyFrame, configs.localBa);
+      if (const auto* error = std::get_if<optimization::OptimizationError>(&captured)) {
+        spdlog::warn("System: 关键帧 {} 的局部优化未提交（连续帧），保留三角化结果：{}",
+                     keyFrame.id(), error->describe());
+      } else {
+        const ScopedStageTimer stage(timings.baMillis);
+        if (!asyncBa->submit(
+                mapping::LocalBaSnapshot(std::get<mapping::LocalBaSnapshot>(captured)),
+                keyFrame.id())) {
+          spdlog::warn("System: 关键帧 {} 的局部优化未能入队（后台已停止）", keyFrame.id());
+        }
+      }
+    } else {
+      const mapping::LocalBaOutcome adjusted = [&] {
+        const ScopedStageTimer stage(timings.baMillis);
+        return mapping::adjustLocalMap(map, keyFrame, *optimizer, configs.localBa);
+      }();
+      if (const auto* error = std::get_if<optimization::OptimizationError>(&adjusted)) {
+        spdlog::warn("System: 关键帧 {} 的局部优化失败，保留三角化结果：{}", keyFrame.id(),
+                     error->describe());
+      }
     }
   }
 
@@ -167,4 +189,78 @@ void System::Impl::runLoopClosure(const map::KeyFrame& keyFrame) {
                correction.maxRotationShiftRadians * 180.0 / 3.141592653589793, solved.initialChi2,
                solved.finalChi2);
 }
+
+void System::Impl::runGlobalBundleAdjustment() {
+  if (!configs.globalBaEnabled) {
+    spdlog::info("GlobalBA: 已按配置关闭，轨迹保持精化前的状态");
+    return;
+  }
+  if (camera == nullptr || optimizer == nullptr) {
+    spdlog::info("GlobalBA: 缺少相机模型或优化后端，跳过");
+    return;
+  }
+  // 用 globalBa.solver 单独构造求解器：全局 BA 的迭代次数、收敛阈值与鲁棒核阈值
+  // 都和逐帧跟踪那套不是一回事（见 fillGlobalBaConfigs），共用同一个实例会让
+  // 这些参数变成死配置。
+  const optimization::G2oOptimizer solver(configs.globalBa.solver);
+  const mapping::GlobalBaOutcome outcome =
+      mapping::refineGlobally(map, *camera, solver, configs.globalBa);
+  if (const auto* error = std::get_if<optimization::OptimizationError>(&outcome)) {
+    spdlog::warn("GlobalBA: 跳过（{}）：{}", error->describe(), error->message);
+    return;
+  }
+  const mapping::GlobalBaReport& report = std::get<mapping::GlobalBaReport>(outcome);
+  if (!report.applied) {
+    spdlog::info("GlobalBA: {}", report.message);
+    return;
+  }
+  // 轨迹是逐帧的、修正量是关键帧级的，必须插值后再施加（理由见 trajectory_correction.h）。
+  applyKeyFrameCorrections(report.corrections, trajectory);
+  spdlog::info(
+      "GlobalBA: 已精化 {} 帧 / {} 点 / {} 条观测，迭代 {} 次，chi2 {:.3f} -> {:.3f}；"
+      "关键帧位移均值 {:.4f} m、最大 {:.4f} m，轨迹 {} 行已按插值修正",
+      report.frames, report.points, report.observations, report.iterations, report.initialChi2,
+      report.finalChi2, report.meanFrameShiftMeters, report.maxFrameShiftMeters, trajectory.size());
+
+  // 残差审计：全局 BA 的卡方除以观测数长期停在 500 附近（≈22 px/条），与 4 px 的
+  // 内点阈值差一个量级，说明观测表里混着错配。把分布摊开，才能判断下一步该修
+  // 「匹配」还是「深度/地图点」。
+  const mapping::ResidualSummary& before = report.before;
+  const mapping::ResidualSummary& after = report.after;
+  spdlog::info(
+      "GlobalBA 残差审计: 优化前 RMS {:.2f} px（中位 {:.2f}，p90 {:.2f}，最大 {:.2f}）"
+      "→ 优化后 RMS {:.2f} px（中位 {:.2f}，p90 {:.2f}，最大 {:.2f}）",
+      before.rmsPixels, before.medianPixels, before.p90Pixels, before.maxPixels, after.rmsPixels,
+      after.medianPixels, after.p90Pixels, after.maxPixels);
+  spdlog::info(
+      "GlobalBA 残差分档: ≤2px {} / ≤4px {} / ≤8px {} / >8px {}（共 {} 条）；"
+      "有深度 {} 条，深度残差 RMS {:.3f} m（中位 {:.3f}，最大 {:.3f}）",
+      after.withinTwoPixels, after.withinFourPixels, after.withinEightPixels,
+      after.beyondOutlierPixels, after.count, after.depthCount, after.depthRmsMeters,
+      after.depthMedianMeters, after.depthMaxMeters);
+  spdlog::info(
+      "GlobalBA 深度分档: ≤2cm {} / ≤5cm {} / ≤10cm {} / ≤50cm {} / >50cm {}（σ 假定 5 mm）",
+      after.depthWithinTwoCm, after.depthWithinFiveCm, after.depthWithinTenCm,
+      after.depthWithinFiftyCm, after.depthBeyondFiftyCm);
+  std::size_t framesOverFour = 0;
+  std::size_t framesOverEight = 0;
+  for (const mapping::FrameResidual& row : report.worstFrames) {
+    if (row.rmsPixels > 4.0) {
+      ++framesOverFour;
+    }
+    if (row.rmsPixels > 8.0) {
+      ++framesOverEight;
+    }
+  }
+  spdlog::info("GlobalBA 残差分帧: {} 帧里 RMS>4px 的 {} 帧、>8px 的 {} 帧；最差的 6 帧如下",
+               report.worstFrames.size(), framesOverFour, framesOverEight);
+  const std::size_t listed = std::min<std::size_t>(6, report.worstFrames.size());
+  for (std::size_t index = 0; index < listed; ++index) {
+    const mapping::FrameResidual& row = report.worstFrames[index];
+    spdlog::info("GlobalBA 最差帧[{}]: 关键帧 {} 时间戳 {:.3f} 观测 {} 条，RMS {:.2f} px，最大 {:.2f} px，深度 RMS {:.3f} m",
+                 index, row.keyFrameId, row.timestamp, row.observations, row.rmsPixels,
+                 row.maxPixels, row.depthRmsMeters);
+  }
+}
+
 }  // namespace sfc_slam::system

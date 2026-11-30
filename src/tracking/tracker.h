@@ -35,6 +35,10 @@
 #include "optimization/optimizer.h"
 #include "utils/se3.h"
 
+namespace cv {
+class Mat;
+}
+
 namespace sfc_slam::camera {
 class Camera;
 }
@@ -94,6 +98,27 @@ struct TrackerConfig {
   double searchRadiusPixels = 20.0;
   /// 投影匹配允许的最大描述子 Hamming 距离；0 表示不设上限。
   int maxHammingDistance = 64;
+  /**
+   * 投影匹配的 Lowe 比值检验阈值（最近邻 / 次近邻 的上限）；0 表示关闭。
+   *
+   * 重复纹理（桌沿、键盘、纸面文字）里两个候选的描述子距离常常只差几位，
+   * 只取最近邻等于抛硬币；这类错配的重投影误差往往仍在 4 像素以内，PnP 的
+   * RANSAC 筛不掉，会以内点身份把位姿拉偏。0.75 是 Lowe 的常用取值。
+   */
+  double matchRatioTest = 0.75;
+  /**
+   * 深度一致性门：用当前帧实测深度否决「投影对、深度错」的对应（RGB-D 专有）。
+   *
+   * 2D 重投影只约束两个自由度，错配可以既像又投得准；实测深度是第三个自由度，
+   * 能把它挡下来。关掉这条门（false）时行为与纯 RGB 跟踪一致。
+   */
+  bool depthGateEnabled = true;
+  /// 深度门的绝对容差（米），吸收位姿初值误差。
+  double depthGateAbsoluteMeters = 0.03;
+  /// 深度门的相对容差（相对预测深度的比例），吸收深度噪声随距离增长。
+  double depthGateRelative = 0.03;
+  /// 取实测深度时的邻域半径（像素）。
+  int depthGateRadiusPixels = 1;
   /// 是否用 motion-only BA 精化 PnP 结果（关掉只剩 PnP，用于对拍）。
   bool refineWithBa = true;
 };
@@ -103,6 +128,8 @@ struct TrackedCorrespondence {
   Eigen::Vector3d pointWorld = Eigen::Vector3d::Zero();
   std::size_t featureIndex = 0;
   Eigen::Vector2d pixel = Eigen::Vector2d::Zero();
+  /// 该特征在当前帧的实测深度（米）；<= 0 表示没有深度，不产生深度残差。
+  double measuredDepthMeters = 0.0;
 };
 
 /**
@@ -131,6 +158,12 @@ struct TrackInput {
   const map::Map* map = nullptr;
   /// 局部地图最多纳入多少个共视关键帧（含参考帧）；0 表示不扩到邻居。
   std::size_t localMapKeyFrames = 10;
+  /**
+   * 当前帧的米制深度图（CV_32FC1，0 表示无效）；为空指针时不启用深度一致门。
+   *
+   * 只借用不持有：帧由上层（System）持有，跟踪器是无状态纯函数。
+   */
+  const cv::Mat* depthMeters = nullptr;
 };
 
 /// 跟踪成功后的产物。
@@ -143,8 +176,14 @@ struct TrackResult {
   std::size_t correspondenceCount = 0;
   /// 投影阶段被跳过的地图点数（出图 / 在相机后方 / 参考帧无该特征）。
   std::size_t skippedProjection = 0;
-  /// 匹配阶段被丢弃的地图点数（半径内无特征 / 距离超限 / 特征已被占用）。
+  /// 匹配阶段被丢弃的地图点数（半径内无特征 / 距离超限）。
   std::size_t skippedMatch = 0;
+  /// 被比值检验丢弃的地图点数（最近邻不够明显优于次近邻）。
+  std::size_t rejectedByRatio = 0;
+  /// 按距离统一分配时被丢弃的地图点数（该特征已被更近的那个地图点占用）。
+  std::size_t droppedConflict = 0;
+  /// 被深度一致性门丢弃的地图点数（实测深度与预测深度不符）。
+  std::size_t rejectedByDepth = 0;
   /// 是否成功执行了 motion-only BA。false 表示关闭或 BA 失败后回退到 PnP。
   bool refined = false;
 };
@@ -180,12 +219,30 @@ class Tracker {
    */
   [[nodiscard]] TrackOutcome track(const TrackInput& input) const;
 
+  /**
+   * @brief 用显式指定的位姿初值求当前帧位姿。
+   *
+   * 投影匹配对初值极度敏感：初值差 20 像素，半径内的候选就换了一批，对应数会从
+   * 几百掉到个位数。会话层因此需要「换一个初值再试一次」的能力——本重载让它
+   * 不必复制整帧特征（`TrackInput` 里的 `features` 是值成员，复制一次就是
+   * 上千个关键点加 32 KB 描述子）。
+   *
+   * @param input 帧数据与参考关键帧；其 `initialPose` 字段被忽略。
+   * @param initialPose 本次尝试使用的位姿初值，`T_world_camera`。
+   * @return 成功返回位姿与内点统计；失败返回带原因的错误。
+   */
+  [[nodiscard]] TrackOutcome track(const TrackInput& input,
+                                   const utils::Mat4& initialPose) const;
+
  private:
   /// 投影 + 匹配阶段的结果。
   struct MatchingResult {
     std::vector<TrackedCorrespondence> correspondences;
     std::size_t skippedProjection = 0;
     std::size_t skippedMatch = 0;
+    std::size_t rejectedByRatio = 0;
+    std::size_t droppedConflict = 0;
+    std::size_t rejectedByDepth = 0;
   };
   /**
    * @brief 把候选地图点投影到当前帧，并在投影邻域内做描述子匹配。
@@ -200,7 +257,8 @@ class Tracker {
    */
   [[nodiscard]] MatchingResult collectCorrespondences(const TrackInput& input,
                                                       const map::KeyFrame& reference,
-                                                      const camera::Camera& camera) const;
+                                                      const camera::Camera& camera,
+                                                      const utils::Mat4& initialPose) const;
 
   TrackerConfig mConfig;
   std::shared_ptr<const optimization::Optimizer> mOptimizer;

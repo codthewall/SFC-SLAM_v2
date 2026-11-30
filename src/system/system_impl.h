@@ -27,6 +27,7 @@
 #include "map/map.h"
 #include "mapping/local_mapper.h"
 #include "mapping/loop_detector.h"
+#include "mapping/async_local_ba.h"
 #include "optimization/optimizer.h"
 #include "system/module_configs.h"
 #include "system/stage_timings.h"
@@ -63,6 +64,8 @@ struct System::Impl {
   tracking::MotionModel motionModel;
   tracking::KeyFrameDecider decider;
   mapping::LocalMapper localMapper;
+  /// 后台局部 BA；configs.asyncLocalBaEnabled 为假时一直是空指针。
+  std::unique_ptr<mapping::AsyncLocalBa> asyncBa;
   /// 闭环检测器：插帧时索引，建图收尾时检索。
   mapping::LoopDetector loopDetector;
   tracking::TrackingSession session;
@@ -91,6 +94,9 @@ struct System::Impl {
                       const utils::Mat4& pose);
   /// 融合 → 三角化 → 局部 BA → 剔除 → 闭环。前四步顺序不可交换。
   void runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame* seedFrame);
+
+  /// 整段数据跑完后对全图做一次优化，并把修正量摊到已写出的轨迹上（见 global_ba.h）。
+  void runGlobalBundleAdjustment();
   /// 闭环：索引描述子、检索并校验约束、位姿图求解、回写地图。
   void runLoopClosure(const map::KeyFrame& keyFrame);
 };

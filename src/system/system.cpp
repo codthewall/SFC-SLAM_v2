@@ -62,7 +62,17 @@ System::Impl::Impl(io::Settings settingsIn, SystemDependencies dependencies)
       decider(configs.keyFrameDecision),
       localMapper(configs.localMapper),
       loopDetector(configs.loopDetector),
-      session(tracking::Tracker(configs.tracker, optimizer), configs.session) {}
+      session(tracking::Tracker(configs.tracker, optimizer), configs.session) {
+  // 后台局部 BA 只是把求解挪走，语义不变：装配与写回都还在主线程。
+  if (configs.asyncLocalBaEnabled) {
+    auto background = std::make_unique<mapping::AsyncLocalBa>(optimizer);
+    if (background->start()) {
+      asyncBa = std::move(background);
+    } else {
+      spdlog::warn("System: 后台局部 BA 启动失败，退回同步局部 BA");
+    }
+  }
+}
 
 System::System(std::string settingsPath) {
   if (settingsPath.empty()) {
@@ -150,6 +160,19 @@ void System::shutdown() {
     return;
   }
   mShutdown = true;
+  // 先写回后台还在算的局部解、再停线程：全局 BA 要吃这些结果，线程一停就没了。
+  // 停止瞬间正在求解的那一份会被丢弃（它基于即将过期的地图状态），这是有意的。
+  if (mImpl->asyncBa != nullptr) {
+    mImpl->asyncBa->applyReady();
+    mImpl->asyncBa->stop();
+    const mapping::AsyncLocalBaStats stats = mImpl->asyncBa->stats();
+    spdlog::info("AsyncLocalBA: 提交 {} 次，写回 {} 次，被覆盖 {} 次，求解失败 {} 次，后台累计 {:.1f} ms",
+                 stats.submitted, stats.applied, stats.discarded + stats.droppedWhileBusy,
+                 stats.solverFailures, stats.totalSolveMillis);
+  }
+  // 写轨迹之前做一次全图精化：它改的是「已经算完的位姿」，因此必须早于落盘，
+  // 也必须晚于所有帧处理（中途精化会让后续帧基于重排过的地图跟踪）。
+  mImpl->runGlobalBundleAdjustment();
   // 显式加 io:: 前缀：轨迹写出已移到 io 层，`TrajectoryEntry` 是它的类型别名，
   // 而 ADL 会把 io 里的同名函数也拉进候选集，裸名调用会变成重载歧义。
   const std::size_t written = io::writeTrajectoryFile(mImpl->settings.output.trajectoryPath,

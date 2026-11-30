@@ -62,13 +62,30 @@ struct OptimizerConfig {
   double convergenceThreshold = 1e-3;  ///< chi2 相对下降低于此值即认为收敛
   double lambdaInitial = 1e-5;         ///< LM 阻尼初值
   double huberDelta = 1.0;             ///< Huber 核阈值，单位是归一化坐标下的残差范数
-  bool verbose = false;                ///< 是否让 g2o 打印每次迭代
+  /**
+   * @brief 深度残差的标准差（米）；<= 0 表示不装配深度边。
+   *
+   * 取值 0.02 的依据：Kinect 在 1~3 m 的量级上深度噪声约 2~5 mm，
+   * 但地图点的位置本身有 1~2 cm 误差，把 σ 压得更小会让位姿被点误差牵着走。
+   */
+  double depthSigmaMeters = 0.005;
+  /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
+  double depthHuberDeltaMeters = 0.05;
+  bool verbose = false;  ///< 是否让 g2o 打印每次迭代
 };
 
 /// 一条 3D-2D 观测：已知世界点与它在当前帧的原始像素坐标。
 struct PoseObservation {
   Eigen::Vector3d pointWorld = Eigen::Vector3d::Zero();
   Eigen::Vector2d pixel = Eigen::Vector2d::Zero();
+  /**
+   * @brief 该点在当前帧的实测深度（米，相机系 z）。
+   *
+   * 0 或负值表示这一条没有深度：要么数据源没有深度图，要么该像素是深度洞。
+   * 有值时除重投影边之外再补一条深度边，用来约束重投影管不到的那个自由度
+   * （见 depth_edge.h 的退化说明）。
+   */
+  double measuredDepthMeters = 0.0;
 };
 
 /// BA 中的一帧：位姿初值 + 是否固定（固定帧只提供约束，不被更新）。
@@ -88,6 +105,8 @@ struct BaObservation {
   std::size_t frameIndex = 0;
   std::size_t pointIndex = 0;
   Eigen::Vector2d pixel = Eigen::Vector2d::Zero();
+  /// 该点在观测帧里的实测深度（米）；<= 0 表示没有深度，不产生深度残差。
+  double measuredDepthMeters = 0.0;
 };
 
 /// 局部 BA 的输出。

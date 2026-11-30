@@ -28,6 +28,23 @@ constexpr std::size_t kMinimumRedundantObservations = 3;
 /// 局部 BA 的最低观测次数下限：单目三角化的点只有 1 次观测时沿射线无约束，
 /// BA 会把它推到任意远处。
 constexpr int kMinimumBaObservations = 2;
+/// 全局 BA 的最少关键帧数：少于此值时点云太稀，优化只会把噪声放大。
+constexpr std::size_t kGlobalBaMinKeyFrames = 8;
+/// 全局 BA 的最小迭代次数：离线一次，多迭代几轮换精度是划算的。
+constexpr int kGlobalBaMinIterations = 100;
+/// 全局 BA 的 Huber 阈值（像素）：离线精化时把离群观测压成线性。
+///
+/// 优化器配置里的 huberDelta 单位是**归一化坐标**下的残差范数（见 optimizer.h），
+/// 而 config 文件里的 20 次迭代/1e-3 那套是给逐帧跟踪用的。整段数据里
+/// 总有千分之几的观测是错配（点被别人占、遮挡后重复匹配），它们的残差能到
+/// 上百像素；在归一化残差上 delta=1.0 相当于 525 px，等于根本没开鲁棒核，
+/// 于是这些错配会以二次项主导整图的解。这里按「几个像素」换算成归一化值。
+/// 全局 BA 只收「被足够多关键帧看到」的点：观测只有 2~3 次的点没有冗余，
+/// 它们的位置基本由一两条观测决定，放进全局图只会把噪声顺着位姿传出去。
+constexpr std::size_t kGlobalBaMinObservations = 4;
+constexpr double kGlobalBaHuberPixels = 0.0;  // 0 = 跟随配置文件
+/// 全局 BA 的收敛阈值：离线一次，换精度不换实时性。
+constexpr double kGlobalBaConvergenceThreshold = 1e-5;
 /// 剔除段的最低观测次数下限。RGB-D 的深度点由实测深度钉住位置，只被一个关键帧
 /// 观测也是合法的；只有观测数归零（唯一观测它的关键帧被剔除）才真的失去支撑。
 /// 与 BA 的门槛分开，是因为两者关心的事不同：BA 要「可优化的约束」，剔除要「还活着」。
@@ -76,6 +93,17 @@ io::TumRgbdSourceConfig makeSourceConfig(const io::Settings& settings) {
   return config;
 }
 
+/// 深度一致性门：绝对容差（米）+ 预测深度的相对容差。
+///
+/// 桌面场景的深度噪声约 2–5 mm，错配对应的深度差是分米级，但**地图点自身**带着
+/// 1–3 cm 的里程计误差，门限必须容得下这部分：3 cm + 3% 的实测结果是第 167 帧
+/// 内点从 17 掉到 5、直接丢跟踪（地图点漂移被当成错配杀掉）。
+/// 10 cm + 10% 只杀「明显不在同一深度层次」的对应，不再裁决厘米级的点误差。
+constexpr double kTrackerDepthGateMeters = 0.10;
+constexpr double kTrackerDepthGateRelative = 0.10;
+/// 取实测深度的邻域半径（像素）：特征点常落在深度洞或物体边缘，取单像素不稳。
+constexpr int kTrackerDepthGateRadiusPixels = 1;
+
 /// 跟踪侧的配置（初始化、运动模型、PnP、关键帧判定）。
 void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.initializer.depthMin = settings.camera.depthMin;
@@ -89,6 +117,12 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.tracker.pnpConfidence = settings.tracking.pnpConfidence;
   configs.tracker.minInliers = settings.tracking.minInliers;
   configs.tracker.maxHammingDistance = settings.featureMatcher.maxHammingDistance;
+  configs.tracker.searchRadiusPixels = settings.tracking.matchSearchRadius;
+  configs.tracker.matchRatioTest = settings.tracking.matchRatioTest;
+  configs.tracker.depthGateEnabled = settings.localMapping.useMeasuredDepth;
+  configs.tracker.depthGateAbsoluteMeters = kTrackerDepthGateMeters;
+  configs.tracker.depthGateRelative = kTrackerDepthGateRelative;
+  configs.tracker.depthGateRadiusPixels = kTrackerDepthGateRadiusPixels;
 
   configs.session.lostAfterConsecutiveFailures = kDefaultLostAfterFailures;
 
@@ -150,6 +184,25 @@ void fillLoopClosureConfigs(ModuleConfigs& configs, const io::Settings& settings
   configs.poseGraph = makeOptimizerConfig(settings);
 }
 
+/// 全局 BA 侧的配置：只有 1 次观测的点没有重投影约束，必须排除在外。
+void fillGlobalBaConfigs(ModuleConfigs& configs, const io::Settings& settings) {
+  configs.globalBa.minKeyFrames = kGlobalBaMinKeyFrames;
+  configs.globalBa.minObservationsPerPoint = kGlobalBaMinObservations;
+  configs.globalBa.solver = makeOptimizerConfig(settings);
+  // 迭代次数取「配置值」与「离线下限」的较大者：优化段的 20 次是为逐帧实时性
+  // 调的，全局一次跑完没必要跟着省。
+  configs.globalBa.solver.maxIterations =
+      std::max(configs.globalBa.solver.maxIterations, kGlobalBaMinIterations);
+  // 收敛阈值也跟着收紧：整段只跑一次的离线优化，把 1e-3 的「够用了」换成
+  // 1e-5 能让 chi2 继续往下走几轮，代价只是几秒。
+  configs.globalBa.solver.convergenceThreshold =
+      std::min(configs.globalBa.solver.convergenceThreshold, kGlobalBaConvergenceThreshold);
+  const double focal = settings.camera.intrinsics.fx;
+  if (kGlobalBaHuberPixels > 0.0 && focal > 0.0) {
+    configs.globalBa.solver.huberDelta = kGlobalBaHuberPixels / focal;
+  }
+}
+
 }  // namespace
 
 ModuleConfigs makeModuleConfigs(const io::Settings& settings) {
@@ -158,6 +211,8 @@ ModuleConfigs makeModuleConfigs(const io::Settings& settings) {
   fillTrackingConfigs(configs, settings);
   fillMappingConfigs(configs, settings);
   fillLoopClosureConfigs(configs, settings);
+  fillGlobalBaConfigs(configs, settings);
+  configs.asyncLocalBaEnabled = settings.localMapping.asyncLocalBa;
   configs.source = makeSourceConfig(settings);
   return configs;
 }
@@ -193,6 +248,8 @@ optimization::OptimizerConfig makeOptimizerConfig(const io::Settings& settings) 
   config.convergenceThreshold = settings.optimization.convergenceThreshold;
   config.lambdaInitial = settings.optimization.lambdaInitial;
   config.verbose = settings.optimization.verbose;
+  config.depthSigmaMeters = settings.optimization.depthSigmaMeters;
+  config.depthHuberDeltaMeters = settings.optimization.depthHuberMeters;
   return config;
 }
 

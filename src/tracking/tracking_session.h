@@ -14,7 +14,9 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
+#include <vector>
 #include <variant>
 
 #include "tracking/tracker.h"
@@ -55,6 +57,16 @@ using SessionOutcome = std::variant<TrackResult, TrackingError, SessionError>;
 struct TrackingSessionConfig {
   /// 连续多少帧失败判定为丢失。必须 ≥ 1。
   int lostAfterConsecutiveFailures = 3;
+  /**
+   * 首轮跟踪失败后，是否按「上一帧成功位姿 → 参考帧位姿」再试一次。
+   *
+   * 为什么需要：投影匹配的成败几乎完全由位姿初值决定。恒速模型健康时预测误差
+   * 只有几像素，一旦上一帧失败（或运动突然改变方向），外推会把初值推到几十像素
+   * 之外，半径 20 内的候选整批换掉——实测会从几百个对应急降到 1 个，下一帧必然
+   * 也是失败，于是连续 3 帧拉满直接 LOST。换一个初值重试的成本只有一次匹配
+   * （约几毫秒），却能把「一次抖动 → 整段丢失」压回「单帧重试成功」。
+   */
+  bool retryWithFallbackPoses = true;
 };
 
 /// `process()` 的返回值：无论成败都带上迁移后的状态。
@@ -124,10 +136,29 @@ class TrackingSession {
   void reset();
 
  private:
+  /**
+   * @brief 带备用初值的跟踪：预测初值失败后按阶梯重试。
+   *
+   * 阶梯顺序：预测初值（调用方给的 `input.initialPose`）→ 上一帧成功位姿
+   * （零速假设）→ 参考关键帧位姿（零位移假设）。后两者与前面的位姿几乎相同时
+   * 跳过，避免对同一假设重复计算。只在几何型失败（对应太少、PnP 无解、内点不足）
+   * 上重试：输入错误或参考帧为空换初值也救不回来。
+   *
+   * @param input 本帧输入。
+   * @return 第一个成功的尝试；全部失败时返回预测初值那一次的错误（口径与关闭
+   *         重试时一致，日志和计数才可比）。
+   */
+  [[nodiscard]] TrackOutcome trackWithFallback(const TrackInput& input);
+
+  /// 记住成功位姿，供下一帧当后备初值。
+  void rememberPose(const TrackResult& result);
+
   Tracker mTracker;
   TrackingSessionConfig mConfig;
   TrackingState mState = TrackingState::kTracking;
   std::size_t mConsecutiveFailures = 0;
+  /// 最近一次成功跟踪的位姿；零速假设的后备初值。
+  std::optional<utils::Mat4> mLastPose;
 };
 
 /// 把状态转成可读文本，用于日志。

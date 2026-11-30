@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <stdexcept>
@@ -40,6 +41,9 @@ using tracking::TrackingSessionConfig;
 using tracking::TrackingState;
 using tracking::TrackResult;
 
+/// 40 度（弧度）。MSVC 的 M_PI 需要 _USE_MATH_DEFINES，测试里直接用常量更省事。
+constexpr double kFortyDegrees = 40.0 * 3.14159265358979323846 / 180.0;
+
 /// 一套可复用的跟踪场景：相机、参考关键帧位姿、合成点集。
 struct SessionRig {
   camera::PinholeRgbdCamera camera = makeCamera();
@@ -67,10 +71,18 @@ class SessionHarness {
         mReference(addReferenceKeyFrame(mMap, mRig.fixture, mRig.camera, 0.0)) {}
 
   /// 造一个会话；`lostThreshold` 即连续失败多少帧判丢失。
-  [[nodiscard]] TrackingSession makeSession(int lostThreshold = 3) const {
+  [[nodiscard]] TrackingSession makeSession(int lostThreshold = 3,
+                                             bool retryWithFallbackPoses = true) const {
     TrackingSessionConfig config;
     config.lostAfterConsecutiveFailures = lostThreshold;
+    config.retryWithFallbackPoses = retryWithFallbackPoses;
     return TrackingSession{tracking::Tracker{lenientTrackerConfig()}, config};
+  }
+
+  /// 好特征 + 任意位姿初值：用来制造「特征没问题，只是初值跑飞」的帧。
+  [[nodiscard]] tracking::TrackInput goodWithInitialPose(double timestamp,
+                                                         const utils::Mat4& initialPose) const {
+    return makeTrackInput(mRig.goodFeatures(), timestamp, initialPose, mReference, mRig.camera);
   }
 
   /// 成功帧的输入。
@@ -164,6 +176,65 @@ TEST(TrackingSession, SuccessResetsFailureCounter) {
   const SessionResult again = session.process(harness.bad(4.0));
   EXPECT_EQ(again.state, TrackingState::kTracking);
   EXPECT_EQ(again.consecutiveFailures, 1);
+}
+
+// ---------------------------------------------------------------- 备用初值阶梯
+
+/// 初值跑飞时用「上一帧成功位姿」重试：实测外推失效会让对应数从几百掉到 1。
+TEST(TrackingSession, 预测初值失效时改用上一帧位姿恢复) {
+  SessionHarness harness;
+  TrackingSession session = harness.makeSession(3);
+
+  const SessionResult first = session.process(harness.good(1.0));
+  ASSERT_TRUE(trackResultOf(first.outcome).has_value());
+
+  // 第二帧特征完全正常，只有预测初值偏了 40 度偏航 + 0.5 米平移。
+  const utils::Mat4 wild = makePose(0.0, 0.0, kFortyDegrees, Eigen::Vector3d(0.5, 0.0, 0.0));
+  const SessionResult second = session.process(harness.goodWithInitialPose(2.0, wild));
+
+  EXPECT_TRUE(trackResultOf(second.outcome).has_value())
+      << "备用初值没能恢复跟踪：本帧错误 = "
+      << (trackerErrorOf(second.outcome) != nullptr
+              ? trackerErrorOf(second.outcome)->describe()
+              : std::string("n/a"));
+  EXPECT_EQ(second.consecutiveFailures, 0);
+  EXPECT_EQ(second.state, TrackingState::kTracking);
+}
+
+/// 关掉重试后同一帧就必然失败：证明上面那条确实是被阶梯救回来的，不是巧合。
+TEST(TrackingSession, 关闭重试时同样的初值直接失败) {
+  SessionHarness harness;
+  TrackingSession session = harness.makeSession(3, /*retryWithFallbackPoses=*/false);
+
+  advance(session, harness.good(1.0));
+  const utils::Mat4 wild = makePose(0.0, 0.0, kFortyDegrees, Eigen::Vector3d(0.5, 0.0, 0.0));
+  const SessionResult second = session.process(harness.goodWithInitialPose(2.0, wild));
+
+  EXPECT_EQ(trackerErrorOf(second.outcome) != nullptr, true);
+  EXPECT_EQ(second.consecutiveFailures, 1);
+}
+
+/// 会话的第一帧还没有「上一帧位姿」，此时阶梯退到参考关键帧位姿。
+TEST(TrackingSession, 首帧失败时用参考帧位姿恢复) {
+  SessionHarness harness;
+  TrackingSession session = harness.makeSession(3);
+
+  const utils::Mat4 wild = makePose(0.0, 0.0, kFortyDegrees, Eigen::Vector3d(0.5, 0.0, 0.0));
+  const SessionResult first = session.process(harness.goodWithInitialPose(1.0, wild));
+
+  EXPECT_TRUE(trackResultOf(first.outcome).has_value());
+  EXPECT_EQ(first.consecutiveFailures, 0);
+}
+
+/// 所有假设都救不回来时，仍只算一帧失败：阶梯不得把失败计数放大成 3 倍。
+TEST(TrackingSession, 全阶梯失败仍只算一帧失败) {
+  SessionHarness harness;
+  TrackingSession session = harness.makeSession(3);
+
+  const SessionResult result = session.process(harness.bad(1.0));
+  EXPECT_NE(trackerErrorOf(result.outcome), nullptr);
+  EXPECT_EQ(result.consecutiveFailures, 1);
+  EXPECT_EQ(result.state, TrackingState::kTracking);
 }
 
 // ---------------------------------------------------------------- 进入 LOST

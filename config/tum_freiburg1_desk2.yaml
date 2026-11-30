@@ -73,6 +73,15 @@ Tracking:
   # 这里放到 20：低于它说明确实没对上，而不是阈值卡得太死。
   minInliers: 20
 
+  # 投影匹配的搜索半径（像素）：恒速模型预测准时 20 足够；给太大，近邻搜索会
+  # 跨过重复纹理选到别的特征，给太小，快速运动时直接匹配不到。
+  matchSearchRadius: 20.0
+  # Lowe 比值检验：最近邻距离必须优于次近邻的这个比例，才认下这条对应。
+  # 桌面场景重复纹理多（键盘按键、桌沿、纸面文字），这类错配的重投影误差往往
+  # 仍在 4 像素以内，PnP 的 RANSAC 筛不掉，会以「内点」身份把位姿拉偏。
+  # 0 表示关闭（退回「只取最近邻」）。
+  matchRatioTest: 0.90  # 0.75 在 desk2 第 167 帧附近会因特征塌方丢掉整段跟踪，0.9 是能跑满 633 帧的边界
+
   minFramesBetweenKeyFrames: 10
   # 强制插入间隔：跟踪再健康也要隔这么久插一个关键帧。
   maxFramesBetweenKeyFrames: 20
@@ -98,6 +107,9 @@ LocalMapping:
   redundantKeyFrameRatio: 0.9
   # 新关键帧的未建点特征若有实测深度，直接用深度反投影建点（见 LocalMapperConfig::useMeasuredDepth）。
   useMeasuredDepth: true
+  # 局部 BA 挪到后台线程：前端快 30%，最大误差更小，但写回比求解晚一两帧。
+  # 要逐帧严格同步（对拍、复现问题）时设为 false。
+  asyncLocalBa: false
 
 # ---------------------------------------------------------------------------
 # 优化后端
@@ -106,6 +118,8 @@ Optimization:
   maxIterations: 20
   convergenceThreshold: 0.001
   lambdaInitial: 0.00001
+  depthSigmaMeters: 0.005
+  depthHuberMeters: 0.05
   verbose: false
 
 # ---------------------------------------------------------------------------

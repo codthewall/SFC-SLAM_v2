@@ -91,6 +91,16 @@ struct TrackingSettings {
   double pnpConfidence = 0.99;
   /// 判定跟踪成功所需的最少内点数。
   int minInliers = 30;
+  /// 投影匹配的搜索半径（像素）。
+  ///
+  /// 恒速模型预测准时 20 像素足够；给太大，近邻搜索会跨过重复纹理选到别的特征，
+  /// 给太小，快速运动下直接匹配不到。
+  double matchSearchRadius = 20.0;
+  /// 投影匹配的 Lowe 比值检验阈值（最近邻 / 次近邻 上限）；0 表示关闭。
+  ///
+  /// 重复纹理里两个候选的描述子距离常常只差几位，只取最近邻等于抛硬币；这类
+  /// 错配的重投影误差往往仍在 4 像素内，RANSAC 筛不掉，会以内点身份把位姿拉偏。
+  double matchRatioTest = 0.75;
   /// 插入关键帧的最小间隔帧数。
   int minFramesBetweenKeyFrames = 20;
   /// 强制插入关键帧的最大间隔帧数：跟踪再健康，隔这么久也要插一个。
@@ -137,6 +147,17 @@ struct LocalMappingSettings {
    * 关掉就退回「一律两视角三角化」的旧行为，只用于对拍与回退，正常应为 true。
    */
   bool useMeasuredDepth = true;
+
+  /**
+   * 局部 BA 是否挪到后台线程求解（见 mapping/async_local_ba.h）。
+   *
+   * 打开后主线程只做「装配快照 + 写回」，求解在另一个线程跑：实测整段 wall 从 45 s 降到
+   * 34 s（前端 43.2 s → 30.6 s），最大 ATE 从 0.185 m 降到 0.149 m；代价是写回比求解晚
+   * 一两帧，全局 BA 接手前的图略不一致（RMSE 从 0.0712 m 涨到 0.0760 m）。
+   *
+   * 因此默认关：离线评测按精度口径跑；上实机要压延迟时再打开。
+   */
+  bool asyncLocalBa = false;
 };
 
 /**
@@ -151,6 +172,15 @@ struct OptimizationSettings {
   double lambdaInitial = 1e-5;
   /// 是否输出优化器详细日志。
   bool verbose = false;
+  /// 深度残差的标准差（米）；0 表示 BA 里不使用深度边。
+  ///
+  /// 实测（TUM fr1_desk2 全量，全局 BA 装配的 24704 条深度观测）：残差中位
+  /// 15 mm、RMS 116 mm、最大 2.1 m，是典型重尾。取 5 mm 等于把中位数当成了
+  /// 1σ，深度边因此比重投影边重三个数量级——调这个值会直接改变 BA 把误差
+  /// 分给谁。
+  double depthSigmaMeters = 0.005;
+  /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
+  double depthHuberMeters = 0.05;
 };
 
 /**

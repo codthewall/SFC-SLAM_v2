@@ -7,10 +7,14 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace sfc_slam::tracking {
 
@@ -19,6 +23,52 @@ namespace {
 /// 从跟踪结果或错误里取出「这一帧成功了没有」。
 [[nodiscard]] bool isSuccess(const TrackOutcome& outcome) {
   return std::holds_alternative<TrackResult>(outcome);
+}
+
+/**
+ * @brief 这次失败是否「换个位姿初值就可能救回来」。
+ *
+ * kTooFewProjected：初值偏了，候选地图点整批投到视野外，或者投影落点离真实
+ * 特征超过搜索半径——这类失败换初值重试收益最大，实测差 20 像素就能让对应数
+ * 从几百降到个位数。
+ * kPnpFailure / kTooFewInliers：对应已经拿到但几何不自洽，说明这批对应里混进了
+ * 错配；换初值会换一批对应，因此也值得重试。
+ * 其余（输入冲突、参考帧为空、BA 失败）与初值无关，重试只会白算一遍。
+ */
+[[nodiscard]] bool isPoseDependentFailure(const TrackingError& error) {
+  switch (error.code) {
+    case TrackingErrorCode::kTooFewProjected:
+    case TrackingErrorCode::kPnpFailure:
+    case TrackingErrorCode::kTooFewInliers:
+      return true;
+    case TrackingErrorCode::kInvalidInput:
+    case TrackingErrorCode::kNoReferenceFrame:
+    case TrackingErrorCode::kOptimizationFailure:
+      return false;
+  }
+  return false;
+}
+
+/// 两个位姿是否视为同一个初始假设（平移 1 mm、旋转 0.001 rad 以内）。
+///
+/// 直接比矩阵元素而不是分解成平移/旋转：这里只用来避免重复计算同一个假设，
+/// 元素级差异已经足够，省掉一次 SVD 的开销。
+[[nodiscard]] bool posesAreClose(const utils::Mat4& lhs, const utils::Mat4& rhs) {
+  double worst = 0.0;
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      worst = std::max(worst, std::fabs(lhs(row, col) - rhs(row, col)));
+    }
+  }
+  return worst < 1e-3;
+}
+
+/// 新假设是否已经被前面的假设覆盖。
+[[nodiscard]] bool alreadyTried(const std::vector<utils::Mat4>& tried,
+                                const utils::Mat4& candidate) {
+  return std::any_of(tried.begin(), tried.end(), [&candidate](const utils::Mat4& existing) {
+    return posesAreClose(existing, candidate);
+  });
 }
 
 }  // namespace
@@ -61,7 +111,7 @@ SessionResult TrackingSession::process(const TrackInput& input) {
     return result;
   }
 
-  const TrackOutcome outcome = mTracker.track(input);
+  const TrackOutcome outcome = trackWithFallback(input);
   if (isSuccess(outcome)) {
     mConsecutiveFailures = 0;
     result.consecutiveFailures = 0;
@@ -95,9 +145,56 @@ SessionOutcome TrackingSession::relocalize(const TrackInput& input) const {
   return error;
 }
 
+TrackOutcome TrackingSession::trackWithFallback(const TrackInput& input) {
+  const TrackOutcome predicted = mTracker.track(input);
+  if (isSuccess(predicted)) {
+    rememberPose(std::get<TrackResult>(predicted));
+    return predicted;
+  }
+  const TrackingError& firstError = std::get<TrackingError>(predicted);
+  if (!mConfig.retryWithFallbackPoses || !isPoseDependentFailure(firstError)) {
+    return predicted;
+  }
+
+  // 阶梯：预测位姿已试过，接着试「上一帧成功位姿」（零速）与「参考帧位姿」（零位移）。
+  std::vector<utils::Mat4> tried{input.initialPose};
+  std::vector<utils::Mat4> candidates;
+  if (mLastPose.has_value()) {
+    candidates.push_back(*mLastPose);
+  }
+  if (input.reference != nullptr) {
+    candidates.push_back(input.reference->pose());
+  }
+
+  for (const utils::Mat4& candidate : candidates) {
+    if (alreadyTried(tried, candidate)) {
+      continue;
+    }
+    tried.push_back(candidate);
+    const TrackOutcome retry = mTracker.track(input, candidate);
+    if (!isSuccess(retry)) {
+      continue;
+    }
+    const TrackResult& recovered = std::get<TrackResult>(retry);
+    rememberPose(recovered);
+    // 用 debug 而不是 warn：单帧靠后备初值救回来是预期内的正常路径，记成告警会
+    // 让真正的地图问题淹没在重试噪声里；但排查抖动时又需要这条证据。
+    spdlog::debug("TrackingSession: 时间戳 {:.3f} 的帧靠备用初值恢复跟踪（第 {} 个假设，内点 {}，首轮失败原因：{}）",
+                  input.timestamp, tried.size() - 1, recovered.inlierCount,
+                  firstError.describe());
+    return retry;
+  }
+  return predicted;
+}
+
+void TrackingSession::rememberPose(const TrackResult& result) { mLastPose = result.pose; }
+
 void TrackingSession::reset() {
   mState = TrackingState::kTracking;
   mConsecutiveFailures = 0;
+  // 位姿历史一并清空：上层调 reset() 表示参考系可能已经换了（例如从当前帧重建），
+  // 沿用旧位姿当零速假设会把错误的位移引进第一帧。
+  mLastPose.reset();
 }
 
 }  // namespace sfc_slam::tracking

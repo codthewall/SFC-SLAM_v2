@@ -50,29 +50,61 @@ namespace sfc_slam::tracking::detail {
 struct MatchContext {
   /// 当前帧特征（提供像素与描述子）。
   const features::Features* features = nullptr;
-  /// 已被占用的特征标记，与 keyPoints 等长；命中后置 1，避免一个特征被两个点抢。
-  std::vector<unsigned char>* used = nullptr;
   /// 搜索半径的平方（像素平方），避免每个候选都开方。
   double radiusSquared = 0.0;
   /// 允许的最大 Hamming 距离；0 表示不设上限。
   int maxDistance = 0;
+  /// Lowe 比值检验阈值（最近邻/次近邻上限）；0 表示不做比值检验。
+  ///
+  /// 为什么需要它：半径内只取「描述子最近」的那个特征时，重复纹理（桌沿、
+  /// 键盘按键、纸面文字）里两个候选的距离常常只差几位，选谁几乎是抛硬币。
+  /// 这类错配的重投影误差往往仍在 4 像素以内，PnP 的 RANSAC 筛不掉，它们会
+  /// 直接以「内点」身份参与解算，把位姿往错的方向拉。比值检验的做法是：
+  /// 最近邻不够明显地优于次近邻时就整条丢弃——宁可少一个约束，不要一个假约束。
+  double ratioTest = 0.0;
 };
 
 /**
- * @brief 在投影点邻域内找描述子最接近且未被占用的特征。
+ * @brief 半径内的描述子匹配结果：最近邻与次近邻（供比值检验使用）。
  *
- * 为什么按「像素邻域过滤 + 描述子择优」而不是直接暴力匹配全图：邻域过滤把
- * 候选从上千个压到十几个，既快又能排除重复纹理（走廊、格子地板）里描述子
- * 相近但位置完全无关的误匹配。
+ * 与「边搜边占」的区别：这里**不看**占用标记，因为占用是在全部候选都提完建议
+ * 之后按描述子距离统一分配的。如果搜索阶段就按候选顺序抢占特征，先提建议的
+ * 地图点（参考帧顺序）会赢过描述子更接近的那个，匹配质量随候选顺序漂移——同一个
+ * 点换一帧顺序就换一个特征，这是跟踪抖动的来源之一。
+ */
+struct RadiusMatch {
+  /// 最近邻在当前帧特征里的下标。
+  std::size_t index = 0;
+  /// 最近邻的 Hamming 距离。
+  int bestDistance = 0;
+  /// 次近邻的 Hamming 距离；半径内只有它自己时为 `INT_MAX`。
+  int secondDistance = 0;
+};
+
+/**
+ * @brief 在投影点邻域内找描述子最近与次近的两个特征。
  *
- * @param context 当前帧特征、占用标记与搜索范围。
+ * @param context 当前帧特征与搜索范围（`ratioTest` 在此不生效，由调用方裁决）。
  * @param referenceDescriptor 参考帧里该地图点对应的描述子行。
  * @param projected 该地图点在当前帧的投影位置。
- * @return 命中的特征索引；半径内无候选或距离超限时返回空。
+ * @return 匹配结果；半径内没有任何候选或超距离上限时返回空。
  */
-[[nodiscard]] std::optional<std::size_t> matchWithinRadius(const MatchContext& context,
-                                                          const cv::Mat& referenceDescriptor,
-                                                          const Eigen::Vector2d& projected);
+[[nodiscard]] std::optional<RadiusMatch> findRadiusMatch(const MatchContext& context,
+                                                         const cv::Mat& referenceDescriptor,
+                                                         const Eigen::Vector2d& projected);
+
+/**
+ * @brief Lowe 比值检验：最近邻是否明显优于次近邻。
+ *
+ * 判据是 `bestDistance <= ratio * secondDistance`。单独成一个函数而不是塞进
+ * `findRadiusMatch`，是因为「怎么算距离」与「什么算足够明显」是两件事：
+ * 前者是几何与描述子，后者是可调策略，混在一起就没法只针对判据写单测。
+ *
+ * @param match 半径内的最近邻/次近邻结果。
+ * @param ratioTest 阈值；小于等于 0 表示关闭检验（恒返回 true）。
+ * @return 通过返回 true；最近邻不够明显优于次近邻返回 false。
+ */
+[[nodiscard]] bool passesRatioTest(const RadiusMatch& match, double ratioTest);
 
 /**
  * @brief 用给定位姿统计重投影误差低于阈值的对应数。

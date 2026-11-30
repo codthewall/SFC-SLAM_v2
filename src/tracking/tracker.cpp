@@ -12,7 +12,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -20,6 +22,7 @@
 #include <vector>
 
 #include "camera/camera.h"
+#include "tracking/depth_gate.h"
 #include "optimization/g2o_optimizer.h"
 #include "tracking/local_map.h"
 #include "tracking/pnp_solver.h"
@@ -38,7 +41,11 @@ namespace {
 }
 
 /// 输入校验：这些是「调用方搞错了」，与场景质量无关，因此直接报错而不计入跳过。
-[[nodiscard]] std::optional<TrackingError> validateInput(const TrackInput& input) {
+///
+/// 位姿初值单独作参数：`track()` 的重载允许调用方换初值重试，要校验的是这次
+/// 真正会用的那个初值，而不是 `input` 里那个（重试时它已经被绕过）。
+[[nodiscard]] std::optional<TrackingError> validateInput(const TrackInput& input,
+                                                         const utils::Mat4& initialPose) {
   if (input.camera == nullptr) {
     return makeError(TrackingErrorCode::kInvalidInput, "跟踪失败：相机模型为空");
   }
@@ -52,7 +59,7 @@ namespace {
     return makeError(TrackingErrorCode::kInvalidInput,
                      "跟踪失败：描述子行数与关键点数量不一致");
   }
-  if (!utils::isRigidTransform(input.initialPose)) {
+  if (!utils::isRigidTransform(initialPose)) {
     return makeError(TrackingErrorCode::kInvalidInput, "跟踪失败：位姿初值不是刚体变换");
   }
   // 参考帧若记录了相机模型，必须与当前帧是同一台：混用两套内参时投影全部偏掉，
@@ -109,8 +116,11 @@ struct RefinementOutput {
     }
     const TrackedCorrespondence& correspondence =
         (*input.correspondences)[static_cast<std::size_t>(index)];
-    observations.push_back(
-        optimization::PoseObservation{correspondence.pointWorld, correspondence.pixel});
+    optimization::PoseObservation observation;
+    observation.pointWorld = correspondence.pointWorld;
+    observation.pixel = correspondence.pixel;
+    observation.measuredDepthMeters = correspondence.measuredDepthMeters;
+    observations.push_back(observation);
   }
   if (observations.empty()) {
     return output;
@@ -193,24 +203,39 @@ Tracker::Tracker(TrackerConfig config, std::shared_ptr<const optimization::Optim
   if (mConfig.maxHammingDistance < 0) {
     throw std::invalid_argument("Tracker: maxHammingDistance 不能为负");
   }
+  if (!(mConfig.matchRatioTest >= 0.0) || mConfig.matchRatioTest > 1.0) {
+    throw std::invalid_argument("Tracker: matchRatioTest 必须落在 [0, 1]（0 表示关闭比值检验）");
+  }
 }
 
 Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
                                                         const map::KeyFrame& reference,
-                                                        const camera::Camera& camera) const {
+                                                        const camera::Camera& camera,
+                                                        const utils::Mat4& initialPose) const {
   MatchingResult result;
   const std::vector<detail::CandidateMapPoint> candidates = detail::collectCandidateMapPoints(
       detail::LocalMapRequest{&reference, input.map, input.localMapKeyFrames});
   result.correspondences.reserve(candidates.size());
 
-  std::vector<unsigned char> used(input.features.keyPoints.size(), 0);
   detail::MatchContext context;
   context.features = &input.features;
-  context.used = &used;
   context.radiusSquared = mConfig.searchRadiusPixels * mConfig.searchRadiusPixels;
   context.maxDistance = mConfig.maxHammingDistance;
 
-  for (const detail::CandidateMapPoint& candidate : candidates) {
+  // 阶段一：每个候选点各自提一个「最近邻 + 次近邻」，过不了比值检验的直接丢。
+  //
+  // 为什么分两阶段而不是边找边占：按候选顺序抢占时，先遍历到的地图点（参考帧
+  // 顺序）会赢过描述子明显更接近的那个，同一个点在不同帧里可能配到不同特征，
+  // 位姿就跟着抖。分量两阶段之后，占用由「描述子距离」统一裁决，与遍历顺序无关。
+  struct Proposal {
+    std::size_t candidateIndex = 0;
+    std::size_t featureIndex = 0;
+    int distance = 0;
+  };
+  std::vector<Proposal> proposals;
+  proposals.reserve(candidates.size());
+  for (std::size_t candidateIndex = 0; candidateIndex < candidates.size(); ++candidateIndex) {
+    const detail::CandidateMapPoint& candidate = candidates[candidateIndex];
     const map::KeyFrame& descriptorFrame = *candidate.descriptorFrame;
     const cv::Mat& descriptors = descriptorFrame.features().descriptors;
     if (static_cast<int>(candidate.featureIndex) >= descriptors.rows) {
@@ -219,24 +244,68 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
     }
 
     const std::optional<Eigen::Vector2d> projected =
-        detail::projectWorldPoint(camera, input.initialPose, candidate.point->position());
+        detail::projectWorldPoint(camera, initialPose, candidate.point->position());
     if (!projected.has_value() || !camera.isInsideImage(*projected)) {
       ++result.skippedProjection;
       continue;
     }
 
-    const std::optional<std::size_t> matched = detail::matchWithinRadius(
+    const std::optional<detail::RadiusMatch> match = detail::findRadiusMatch(
         context, descriptors.row(static_cast<int>(candidate.featureIndex)), *projected);
-    if (!matched.has_value()) {
+    if (!match.has_value()) {
       ++result.skippedMatch;
       continue;
     }
+    // 比值检验：最近邻不够明显地优于次近邻，说明这一块纹理里有多个长得一样的
+    // 候选，选谁都可能是错的。丢掉它比让一个假约束进 PnP 更划算。
+    if (!detail::passesRatioTest(*match, mConfig.matchRatioTest)) {
+      ++result.rejectedByRatio;
+      continue;
+    }
+    proposals.push_back(Proposal{candidateIndex, match->index, match->bestDistance});
+  }
 
-    used[*matched] = 1;
+  // 阶段二：按描述子距离升序分配特征。距离近的先占，后来的发现特征已被占用就让位。
+  std::stable_sort(proposals.begin(), proposals.end(), [](const Proposal& lhs, const Proposal& rhs) {
+    return lhs.distance < rhs.distance;
+  });
+  std::vector<unsigned char> used(input.features.keyPoints.size(), 0);
+  // 深度门要用「相机系下的预测深度」，也就是把世界点乘上 T_camera_world，
+  // 取结果的 z 分量。初值位姿只算一次逆，别在循环里反复 invert。
+  const detail::DepthGateConfig depthGate{mConfig.depthGateAbsoluteMeters,
+                                         mConfig.depthGateRelative,
+                                         mConfig.depthGateRadiusPixels};
+  const bool hasDepthImage = input.depthMeters != nullptr && !input.depthMeters->empty();
+  const bool useDepthGate = mConfig.depthGateEnabled && hasDepthImage;
+  const utils::Mat4 worldToCamera = utils::se3Inverse(initialPose);
+  for (const Proposal& proposal : proposals) {
+    if (used[proposal.featureIndex] != 0) {
+      ++result.droppedConflict;
+      continue;
+    }
+    used[proposal.featureIndex] = 1;
+    const Eigen::Vector2d pixel = input.features.keyPoints[proposal.featureIndex].pixel;
+    const Eigen::Vector3d& pointWorld = candidates[proposal.candidateIndex].point->position();
+    // 实测深度只取一次：既给「硬门」用，也随对应一起交给 motion-only BA 做深度残差。
+    std::optional<double> measured;
+    if (hasDepthImage) {
+      measured = detail::robustDepthAt(*input.depthMeters, pixel, depthGate.radiusPixels);
+    }
+    if (useDepthGate && measured.has_value()) {
+      // 第三道筛子：重投影只能约束两个自由度，错配可以既像又投得准；实测深度
+      // 是第三个自由度，两者不符说明这条对应在三维上不可能成立。
+      const Eigen::Vector3d inCamera =
+          utils::rotationOf(worldToCamera) * pointWorld + utils::translationOf(worldToCamera);
+      if (!detail::depthAgrees(*measured, inCamera.z(), depthGate)) {
+        ++result.rejectedByDepth;
+        continue;
+      }
+    }
     TrackedCorrespondence correspondence;
-    correspondence.pointWorld = candidate.point->position();
-    correspondence.featureIndex = *matched;
-    correspondence.pixel = input.features.keyPoints[*matched].pixel;
+    correspondence.pointWorld = pointWorld;
+    correspondence.featureIndex = proposal.featureIndex;
+    correspondence.pixel = pixel;
+    correspondence.measuredDepthMeters = measured.value_or(0.0);
     result.correspondences.push_back(correspondence);
   }
 
@@ -244,12 +313,17 @@ Tracker::MatchingResult Tracker::collectCorrespondences(const TrackInput& input,
 }
 
 TrackOutcome Tracker::track(const TrackInput& input) const {
-  if (const std::optional<TrackingError> invalid = validateInput(input)) {
+  return track(input, input.initialPose);
+}
+
+TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialPose) const {
+  if (const std::optional<TrackingError> invalid = validateInput(input, initialPose)) {
     return *invalid;
   }
   const camera::Camera& camera = *input.camera;
 
-  const MatchingResult matching = collectCorrespondences(input, *input.reference, camera);
+  const MatchingResult matching =
+      collectCorrespondences(input, *input.reference, camera, initialPose);
   if (matching.correspondences.size() < detail::kMinimumPnpPoints) {
     return makeError(TrackingErrorCode::kTooFewProjected,
                      "跟踪失败：可用 3D-2D 对应仅 " +
@@ -271,6 +345,9 @@ TrackOutcome Tracker::track(const TrackInput& input) const {
   result.correspondenceCount = matching.correspondences.size();
   result.skippedProjection = matching.skippedProjection;
   result.skippedMatch = matching.skippedMatch;
+  result.rejectedByRatio = matching.rejectedByRatio;
+  result.droppedConflict = matching.droppedConflict;
+  result.rejectedByDepth = matching.rejectedByDepth;
 
   // 内点用「最终位姿 + 重投影阈值」统一重算，而不是直接用 RANSAC 给出的计数：
   // RANSAC 的内点集是在若干候选模型里挑出的最优模型上统计的，与最终位姿

@@ -62,6 +62,8 @@ Tracking:
   pnpIterations: 200
   pnpConfidence: 0.99
   minInliers: 30
+  matchSearchRadius: 20.0
+  matchRatioTest: 0.75
   minFramesBetweenKeyFrames: 20
   maxFramesBetweenKeyFrames: 30
   keyFrameMaxTrackedRatio: 0.9
@@ -73,11 +75,14 @@ LocalMapping:
   maxReprojectionError: 4.0
   minObservations: 1
   useMeasuredDepth: true
+  asyncLocalBa: false
   redundantKeyFrameRatio: 0.9
 Optimization:
   maxIterations: 20
   convergenceThreshold: 0.001
   lambdaInitial: 0.00001
+  depthSigmaMeters: 0.005
+  depthHuberMeters: 0.05
   verbose: false
 DataSource:
   type: TUM_RGBD

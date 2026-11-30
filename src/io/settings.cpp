@@ -217,6 +217,10 @@ TrackingSettings readTracking(Reader& reader) {
   tracking.pnpIterations = reader.require<int>(section, prefix, "pnpIterations", tracking.pnpIterations);
   tracking.pnpConfidence = reader.require<double>(section, prefix, "pnpConfidence", tracking.pnpConfidence);
   tracking.minInliers = reader.require<int>(section, prefix, "minInliers", tracking.minInliers);
+  tracking.matchSearchRadius = reader.require<double>(section, prefix, "matchSearchRadius",
+                                                      tracking.matchSearchRadius);
+  tracking.matchRatioTest =
+      reader.require<double>(section, prefix, "matchRatioTest", tracking.matchRatioTest);
   tracking.minFramesBetweenKeyFrames = reader.require<int>(
       section, prefix, "minFramesBetweenKeyFrames", tracking.minFramesBetweenKeyFrames);
   tracking.maxFramesBetweenKeyFrames = reader.require<int>(
@@ -236,6 +240,15 @@ TrackingSettings readTracking(Reader& reader) {
   checkIntAtLeast(reader, prefix + ".pnpIterations", tracking.pnpIterations, 1);
   checkRange(reader, prefix + ".pnpConfidence", tracking.pnpConfidence, 0.0, 1.0, "，应在 (0, 1)");
   checkIntAtLeast(reader, prefix + ".minInliers", tracking.minInliers, 4);
+  checkDoubleAtLeast(reader, prefix + ".matchSearchRadius", tracking.matchSearchRadius, 1e-9);
+  // 比值检验的 0 是合法值（关闭检验），所以不能用 checkRange 的开区间。
+  checkDoubleAtLeast(reader, prefix + ".matchRatioTest", tracking.matchRatioTest, 0.0);
+  if (tracking.matchRatioTest > 1.0) {
+    reader.invalid(prefix + ".matchRatioTest",
+                   fmt::format("字段 'Tracking.matchRatioTest' 取值 {} 大于 1，应落在 [0, 1]"
+                               "（0 表示关闭比值检验）",
+                               tracking.matchRatioTest));
+  }
   checkIntAtLeast(reader, prefix + ".minFramesBetweenKeyFrames", tracking.minFramesBetweenKeyFrames, 0);
   // 强制上限必须不小于最小间隔：小于时 c1a 永远达不到，配置自相矛盾。
   if (tracking.maxFramesBetweenKeyFrames < tracking.minFramesBetweenKeyFrames) {
@@ -271,6 +284,8 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
                                                          mapping.redundantKeyFrameRatio);
   mapping.useMeasuredDepth =
       reader.require<bool>(section, prefix, "useMeasuredDepth", mapping.useMeasuredDepth);
+  mapping.asyncLocalBa =
+      reader.require<bool>(section, prefix, "asyncLocalBa", mapping.asyncLocalBa);
 
   checkDoubleAtLeast(reader, prefix + ".minParallaxDeg", mapping.minParallaxDeg, 0.0);
   checkDoubleAtLeast(reader, prefix + ".maxReprojectionError", mapping.maxReprojectionError, 1e-9);
@@ -294,11 +309,17 @@ OptimizationSettings readOptimization(Reader& reader) {
   optimization.lambdaInitial =
       reader.require<double>(section, prefix, "lambdaInitial", optimization.lambdaInitial);
   optimization.verbose = reader.require<bool>(section, prefix, "verbose", optimization.verbose);
+  optimization.depthSigmaMeters =
+      reader.require<double>(section, prefix, "depthSigmaMeters", optimization.depthSigmaMeters);
+  optimization.depthHuberMeters =
+      reader.require<double>(section, prefix, "depthHuberMeters", optimization.depthHuberMeters);
 
   checkIntAtLeast(reader, prefix + ".maxIterations", optimization.maxIterations, 1);
   checkDoubleAtLeast(reader, prefix + ".convergenceThreshold", optimization.convergenceThreshold,
                      0.0);
   checkDoubleAtLeast(reader, prefix + ".lambdaInitial", optimization.lambdaInitial, 1e-15);
+  checkDoubleAtLeast(reader, prefix + ".depthSigmaMeters", optimization.depthSigmaMeters, 0.0);
+  checkDoubleAtLeast(reader, prefix + ".depthHuberMeters", optimization.depthHuberMeters, 0.0);
 
   return optimization;
 }

@@ -52,6 +52,8 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_DOUBLE_EQ(settings.tracking.pnpReprojectionError, 4.0);
   EXPECT_EQ(settings.tracking.pnpIterations, 200);
   EXPECT_EQ(settings.tracking.minInliers, 30);
+  EXPECT_DOUBLE_EQ(settings.tracking.matchSearchRadius, 20.0);
+  EXPECT_DOUBLE_EQ(settings.tracking.matchRatioTest, 0.75);
   EXPECT_EQ(settings.tracking.minFramesBetweenKeyFrames, 20);
   EXPECT_EQ(settings.tracking.maxFramesBetweenKeyFrames, 30);
   EXPECT_DOUBLE_EQ(settings.tracking.keyFrameMaxTrackedRatio, 0.9);
@@ -63,11 +65,14 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_DOUBLE_EQ(settings.localMapping.maxReprojectionError, 4.0);
   EXPECT_EQ(settings.localMapping.minObservations, 1);
   EXPECT_TRUE(settings.localMapping.useMeasuredDepth);
+  EXPECT_FALSE(settings.localMapping.asyncLocalBa);
   EXPECT_DOUBLE_EQ(settings.localMapping.redundantKeyFrameRatio, 0.9);
 
   EXPECT_EQ(settings.optimization.maxIterations, 20);
   EXPECT_DOUBLE_EQ(settings.optimization.convergenceThreshold, 0.001);
   EXPECT_DOUBLE_EQ(settings.optimization.lambdaInitial, 0.00001);
+  EXPECT_DOUBLE_EQ(settings.optimization.depthSigmaMeters, 0.005);
+  EXPECT_DOUBLE_EQ(settings.optimization.depthHuberMeters, 0.05);
   EXPECT_FALSE(settings.optimization.verbose);
 
   EXPECT_EQ(settings.dataSource.type, "TUM_RGBD");
@@ -136,6 +141,8 @@ TEST(Settings, ReportsMissingSection) {
       replaceOnce(std::string(kValidConfig), "Optimization:\n  maxIterations: 20\n"
                                              "  convergenceThreshold: 0.001\n"
                                              "  lambdaInitial: 0.00001\n"
+                                             "  depthSigmaMeters: 0.005\n"
+                                             "  depthHuberMeters: 0.05\n"
                                              "  verbose: false\n",
                   "");
   const SettingsErrors errors = loadErr(broken);

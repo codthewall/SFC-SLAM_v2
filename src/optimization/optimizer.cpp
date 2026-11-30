@@ -27,6 +27,13 @@ std::string validateConfig(const OptimizerConfig& config) {
     // 0 是合法的，表示「关掉鲁棒核」。
     return "huberDelta 必须 >= 0（0 表示不使用鲁棒核）";
   }
+  if (config.depthSigmaMeters < 0.0) {
+    // 0 是合法的，表示「不装配深度边」。
+    return "depthSigmaMeters 必须 >= 0（0 表示不使用深度边）";
+  }
+  if (config.depthHuberDeltaMeters < 0.0) {
+    return "depthHuberDeltaMeters 必须 >= 0（0 表示深度边不使用鲁棒核）";
+  }
   return {};
 }
 
