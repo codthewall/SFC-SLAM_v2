@@ -251,6 +251,9 @@ target_link_libraries(sfc_evaluate PRIVATE sfc_io)
 add_executable(sfc_dense_map tools/dense_map.cpp)
 target_link_libraries(sfc_dense_map PRIVATE sfc_io sfc_camera sfc_utils opencv_core)
 
+add_executable(sfc_tsdf_map tools/tsdf_map.cpp)
+target_link_libraries(sfc_tsdf_map PRIVATE sfc_io sfc_camera sfc_utils opencv_core spdlog::spdlog)
+
 # ---------------------------------------------------------------------------
 # 测试
 # ---------------------------------------------------------------------------

@@ -39,16 +39,16 @@ struct PlaneExtractorConfig {
   /// 采样步长（像素）：2 表示隔一个像素取一个，越大越快、越容易漏掉小平面。
   int downsampleStep = 4;
   /// 点到平面的距离容差（米）。深度噪声在这个量级，取太紧会把平面切碎。
-  double distanceToleranceMeters = 0.03;
+  double distanceToleranceMeters = 0.04;
   /// RANSAC 迭代次数。
   int ransacIterations = 300;
   /// 有效深度区间（米），与相机配置的 depthMin/depthMax 保持一致。
   double minDepthMeters = 0.2;
   double maxDepthMeters = 8.0;
   /// 内点数下限：低于它认为这一帧没有可用的主导平面。
-  std::size_t minInliers = 400;
+  std::size_t minInliers = 180;
   /// 内点占有效采样点的比例下限。
-  double minInlierRatio = 0.25;
+  double minInlierRatio = 0.12;
 };
 
 /// 一帧的平面观测。

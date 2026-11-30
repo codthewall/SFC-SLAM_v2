@@ -35,6 +35,9 @@ class DepthXyzEdge : public g2o::BaseBinaryEdge<1, double, g2o::VertexPointXYZ,
  public:
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW;
 
+  /// 深度残差硬门（米）；<= 0 关闭。语义与 DepthResidualEdge::setOutlierThreshold 一致。
+  void setOutlierThreshold(double meters) { mOutlierMeters = meters; }
+
   void computeError() override;
   void linearizeOplus() override;
 
@@ -52,6 +55,12 @@ class DepthXyzEdge : public g2o::BaseBinaryEdge<1, double, g2o::VertexPointXYZ,
 
   static constexpr double kMinimumDepth = 1e-6;
   static constexpr double kDegenerateError = 1e6;
+
+ private:
+  /// 深度残差硬门，米；<= 0 关闭。
+  double mOutlierMeters = 0.3;
+  /// 上一次 computeError 是否被硬门摘掉（雅可比因此也必须置零）。
+  bool mGated = false;
 };
 
 }  // namespace sfc_slam::optimization

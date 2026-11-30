@@ -107,9 +107,41 @@ TEST(DepthEdge, 残差是相机系深度减实测值) {
   vertex.setEstimate(toVertexEstimate(pose));
   edge.setVertex(0, &vertex);
   edge.setPointWorld(pointWorld);
-  edge.setMeasurement(1.7);
+  edge.setMeasurement(1.8);
   edge.computeError();
-  EXPECT_NEAR(edge.error()(0), 0.3, 1e-9);
+  EXPECT_NEAR(edge.error()(0), 0.2, 1e-9);
+}
+
+TEST(DepthEdge, 超过硬门的观测被整条摘掉) {
+  const utils::Mat4 pose = makePose(0.0, 0.0, 0.0, Eigen::Vector3d::Zero());
+  const Eigen::Vector3d pointWorld = toWorld(pose, Eigen::Vector3d(0.1, 0.2, 2.0));
+
+  DepthResidualEdge edge;
+  g2o::VertexSE3Expmap vertex;
+  vertex.setEstimate(toVertexEstimate(pose));
+  edge.setVertex(0, &vertex);
+  edge.setPointWorld(pointWorld);
+  edge.setOutlierThreshold(0.3);
+  // 实测 0.5 m 而几何预测 2.0 m：RGB-D 失效读数的典型量级，误差与雅可比都要归零，
+  // 否则错方向的梯度照样进正规方程。
+  edge.setMeasurement(0.5);
+  edge.computeError();
+  EXPECT_DOUBLE_EQ(edge.error()(0), 0.0);
+}
+
+TEST(DepthEdge, 关闭硬门后离群仍然按原样进残差) {
+  const utils::Mat4 pose = makePose(0.0, 0.0, 0.0, Eigen::Vector3d::Zero());
+  const Eigen::Vector3d pointWorld = toWorld(pose, Eigen::Vector3d(0.1, 0.2, 2.0));
+
+  DepthResidualEdge edge;
+  g2o::VertexSE3Expmap vertex;
+  vertex.setEstimate(toVertexEstimate(pose));
+  edge.setVertex(0, &vertex);
+  edge.setPointWorld(pointWorld);
+  edge.setOutlierThreshold(0.0);
+  edge.setMeasurement(0.5);
+  edge.computeError();
+  EXPECT_NEAR(edge.error()(0), 1.5, 1e-9);
 }
 
 TEST(DepthEdge, 点在相机后方时残差置为退化量级) {

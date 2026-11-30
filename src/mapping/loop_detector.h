@@ -38,6 +38,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include <Eigen/Core>
@@ -94,6 +95,19 @@ struct LoopDetectorConfig {
   /// 这个量的物理含义就是环路处的累计漂移，desk2 全量实测末端 0.21 m。
   /// 门限留在 1 m：真实漂移不可能超过它，而误匹配的位姿偏移通常是米级。
   double maxDriftMeters = 1.0;
+
+  /// 是否用「描述子相似度」而不是「相机中心距离」挑候选。
+  ///
+  /// fr2_desk 全量实测：纯距离候选（1.5 m 内 + 编号差 60）在 2940 帧里只触发 6 次闭环，
+  /// ATE 只从 90.5 mm 掉到 86.3 mm —— 绕着桌子走时视角大量重复、位置却不重合，
+  /// 距离判据抓不到。改成外观检索后同一段回访能进候选。
+  bool appearanceRetrievalEnabled = true;
+  /// 外观签名的哈希桶数；每个描述子按 8 字节切成 4 段各投一票。
+  std::size_t retrievalBins = 8192;
+  /// 两个签名共享桶数 / 较小签名桶数的下限；低于它就不进 PnP。
+  double minSharedRatio = 0.05;
+  /// 外观候补还要过的距离硬门（米）：把「完全不同的房间」排除，但比纯距离判据宽得多。
+  double retrievalMaxDistanceMeters = 4.0;
 };
 
 /**
@@ -147,17 +161,33 @@ class LoopDetector {
   struct Candidate {
     std::uint64_t id = 0;
     double distanceMeters = 0.0;
+    /// 外观相似度（共享桶比例）；纯距离候选填 0。
+    double similarity = 0.0;
   };
 
   /// 按编号差与相机中心距离挑候选，按距离升序截断到 maxCandidates。
   [[nodiscard]] std::vector<Candidate> distanceCandidates(const map::Map& map,
                                                           const map::KeyFrame& current) const;
 
+  /**
+   * @brief 按描述子相似度挑候选（min-hash 风格的倒排签名）。
+   *
+   * 每帧的签名只算一次并缓存（关键帧的描述子构造后不再变），所以每次检测的代价是
+   * 「O(桶数) 比一遍 + 少量 PnP」。
+   */
+  [[nodiscard]] std::vector<Candidate> appearanceCandidates(const map::Map& map,
+                                                            const map::KeyFrame& current) const;
+
+  /// 关键帧的描述子签名：排序去重的桶编号。
+  [[nodiscard]] const std::vector<std::uint32_t>& signatureOf(const map::KeyFrame& keyFrame) const;
+
   /// 对一个候选做描述子匹配 + PnP 校验。
   [[nodiscard]] std::optional<LoopConstraint> verifyCandidate(const map::KeyFrame& current,
                                                               const map::KeyFrame& candidate) const;
 
   LoopDetectorConfig mConfig;
+  /// 关键帧编号 → 描述子签名；签名只依赖描述子，构造后不变，可安全缓存。
+  mutable std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> mSignatures;
 };
 
 }  // namespace sfc_slam::mapping

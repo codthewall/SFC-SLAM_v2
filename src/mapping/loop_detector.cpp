@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -190,6 +191,36 @@ std::optional<utils::Mat4> solveCameraPose(const std::vector<Correspondence>& co
   return utils::se3Inverse(utils::makeTransform(rotation, translation));
 }
 
+/// FNV-1a：把描述子的一段字节压成一个桶编号。只要求确定性，不要求抗碰撞。
+std::uint32_t hashBytes(const unsigned char* data, std::size_t length) {
+  std::uint32_t hash = 2166136261U;
+  for (std::size_t index = 0; index < length; ++index) {
+    hash ^= static_cast<std::uint32_t>(data[index]);
+    hash *= 16777619U;
+  }
+  return hash;
+}
+
+/// 两个已排序桶集合的交集大小（双指针）。
+std::size_t sharedBins(const std::vector<std::uint32_t>& left,
+                       const std::vector<std::uint32_t>& right) {
+  std::size_t shared = 0;
+  std::size_t i = 0;
+  std::size_t j = 0;
+  while (i < left.size() && j < right.size()) {
+    if (left[i] == right[j]) {
+      ++shared;
+      ++i;
+      ++j;
+    } else if (left[i] < right[j]) {
+      ++i;
+    } else {
+      ++j;
+    }
+  }
+  return shared;
+}
+
 }  // namespace
 
 LoopDetector::LoopDetector(LoopDetectorConfig config) : mConfig(std::move(config)) {}
@@ -281,13 +312,84 @@ std::optional<LoopConstraint> LoopDetector::verifyCandidate(
   return constraint;
 }
 
+std::vector<LoopDetector::Candidate> LoopDetector::appearanceCandidates(
+    const map::Map& map, const map::KeyFrame& current) const {
+  std::vector<Candidate> candidates;
+  const std::vector<std::uint32_t>& currentSignature = signatureOf(current);
+  if (currentSignature.empty()) {
+    return candidates;
+  }
+  const Eigen::Vector3d currentCenter = utils::translationOf(current.pose());
+  for (const map::KeyFrame* keyFrame : map.keyFrames()) {
+    if (keyFrame == nullptr || keyFrame->isBad() || keyFrame->id() == current.id()) {
+      continue;
+    }
+    const std::uint64_t gap = current.id() > keyFrame->id() ? current.id() - keyFrame->id()
+                                                           : keyFrame->id() - current.id();
+    if (gap < mConfig.minKeyFrameGap) {
+      continue;
+    }
+    const double distance = (utils::translationOf(keyFrame->pose()) - currentCenter).norm();
+    if (distance > mConfig.retrievalMaxDistanceMeters) {
+      continue;
+    }
+    const std::vector<std::uint32_t>& other = signatureOf(*keyFrame);
+    if (other.empty()) {
+      continue;
+    }
+    const std::size_t smaller = std::min(currentSignature.size(), other.size());
+    const double ratio = static_cast<double>(sharedBins(currentSignature, other)) /
+                         static_cast<double>(smaller);
+    if (ratio < mConfig.minSharedRatio) {
+      continue;
+    }
+    candidates.push_back(Candidate{keyFrame->id(), distance, ratio});
+  }
+  std::sort(candidates.begin(), candidates.end(),
+            [](const Candidate& left, const Candidate& right) {
+              return left.similarity > right.similarity;
+            });
+  if (candidates.size() > mConfig.maxCandidates) {
+    candidates.resize(mConfig.maxCandidates);
+  }
+  return candidates;
+}
+
+const std::vector<std::uint32_t>& LoopDetector::signatureOf(const map::KeyFrame& keyFrame) const {
+  const auto found = mSignatures.find(keyFrame.id());
+  if (found != mSignatures.end()) {
+    return found->second;
+  }
+  std::vector<std::uint32_t> bins;
+  const cv::Mat& descriptors = keyFrame.features().descriptors;
+  if (!descriptors.empty() && descriptors.type() == CV_8U && descriptors.depth() == CV_8U) {
+    bins.reserve(static_cast<std::size_t>(descriptors.rows) * 4U);
+    for (int row = 0; row < descriptors.rows; ++row) {
+      const unsigned char* data = descriptors.ptr<unsigned char>(row);
+      const std::size_t length = static_cast<std::size_t>(descriptors.cols);
+      // 4 段 × 8 字节：ORB 的 32 字节描述子里每段都携带独立的位模式，
+      // 段哈希落桶后「共享桶比例」就是两个视角的视觉重叠度。
+      for (std::size_t chunk = 0; chunk + 8U <= length; chunk += 8U) {
+        bins.push_back(hashBytes(data + chunk, 8U) % static_cast<std::uint32_t>(mConfig.retrievalBins));
+      }
+    }
+  }
+  std::sort(bins.begin(), bins.end());
+  bins.erase(std::unique(bins.begin(), bins.end()), bins.end());
+  return mSignatures.emplace(keyFrame.id(), std::move(bins)).first->second;
+}
+
 std::optional<LoopConstraint> LoopDetector::detect(const map::Map& map,
                                                    const map::KeyFrame& current) const {
-  const std::vector<Candidate> candidates = distanceCandidates(map, current);
-  spdlog::debug("LoopDetector: 关键帧 {} 邻近候选 {} 个{}", current.id(), candidates.size(),
-                candidates.empty()
-                    ? ""
-                    : "（最近 " + std::to_string(candidates.front().distanceMeters) + " m）");
+  const std::vector<Candidate> candidates = mConfig.appearanceRetrievalEnabled
+                                                ? appearanceCandidates(map, current)
+                                                : distanceCandidates(map, current);
+  spdlog::debug("LoopDetector: 关键帧 {} {}候选 {} 个{}", current.id(),
+                mConfig.appearanceRetrievalEnabled ? "外观" : "邻近", candidates.size(),
+                candidates.empty() ? ""
+                                   : "（首个相似度 " + std::to_string(candidates.front().similarity) +
+                                         "，距离 " + std::to_string(candidates.front().distanceMeters) +
+                                         " m）");
   for (const Candidate& entry : candidates) {
     const map::KeyFrame* candidate = map.keyFrame(entry.id);
     if (candidate == nullptr) {

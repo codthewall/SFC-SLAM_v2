@@ -8,7 +8,10 @@ param(
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$Title = "SFC-SLAM_v2 dense map - TUM fr1_desk2 (633 frames)",
   [double]$VoxelMeters = 0.01,
-  [int]$MaxPoints = 160000
+  [int]$MaxPoints = 160000,
+  [int]$Dot = 1,
+  [int]$PanelWidth = 760,
+  [int]$PanelHeight = 640
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,7 +48,7 @@ function Get-Range($values) {
 }
 $xr = Get-Range $xs; $yr = Get-Range $ys; $zr = Get-Range $zs
 
-$W = 1600; $H = 1080
+$W = $PanelWidth * 2 + 120; $H = $PanelHeight + 300
 $bmp = New-Object System.Drawing.Bitmap($W, $H)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
@@ -66,8 +69,8 @@ $g.DrawString(("voxel {0} m | points drawn {1:N0} of {2:N0} | bbox {3:N2} x {4:N
 
 # Panel geometry.
 $pad = 40
-$ax = $pad; $ay = 120; $aw = 760; $ah = 640
-$bx = $ax + $aw + 40; $by = $ay; $bw = $aw; $bh = 640
+$ax = $pad; $ay = 120; $aw = $PanelWidth; $ah = $PanelHeight
+$bx = $ax + $aw + 40; $by = $ay; $bw = $aw; $bh = $PanelHeight
 
 $g.DrawRectangle($brushAxis, $ax, $ay, $aw, $ah)
 $g.DrawString("A - top view (X-Z)", $fontPanel, $brushTitle, ($ax + 10), ($ay + 8))
@@ -94,11 +97,22 @@ function Draw-Grid($ox, $oy, $w, $h, $lo, $hi, $lo2, $hi2) {
   return @($cx, $cy, $scale)
 }
 
+function Draw-Dot($px, $py, $col) {
+  for ($dy = 0; $dy -lt $Dot; ++$dy) {
+    for ($dx = 0; $dx -lt $Dot; ++$dx) {
+      $ix = [int]($px) + $dx; $iy = [int]($py) + $dy
+      if ($ix -ge 0 -and $iy -ge 0 -and $ix -lt $bmp.Width -and $iy -lt $bmp.Height) {
+        $bmp.SetPixel($ix, $iy, $col)
+      }
+    }
+  }
+}
+
 $top = Draw-Grid $ax $ay $aw $ah $xr[0] $xr[1] $zr[0] $zr[1]
 $side = Draw-Grid $bx $by $bw $bh $xr[0] $xr[1] $yr[0] $yr[1]
 
 # Draw points back to front in the top view so near surfaces win.
-$step = [Math]::Max(1, [int]($count / 140000))
+$step = [Math]::Max(1, [int]($count / 600000))
 for ($i = 0; $i -lt $count; $i += $step) {
   $px = $top[0] + $xs[$i] * $top[2]
   $py = $top[1] - $zs[$i] * $top[2]

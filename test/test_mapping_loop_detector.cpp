@@ -214,4 +214,61 @@ TEST(LoopDetector, SkipsCandidatesInsideKeyFrameGap) {
   EXPECT_TRUE(detector.detect(harness.map, *harness.current).has_value());
 }
 
+/// 外观检索能在「位置不重合」时也把回访帧拉进候选：把距离闸门收到 5 cm（纯距离模式下必然
+/// 错过），只要描述子重叠度够就仍然认回。fr2_desk 的实测动机：绕着桌子走时位置差 1–2 m、
+/// 视角却大段重复，纯距离候选在 2940 帧里只触发过 6 次闭环。
+TEST(LoopDetector, RetrievesByAppearanceWhenDistanceGateIsTight) {
+  DetectorHarness harness;
+  mapping::LoopDetectorConfig config = testConfig();
+  config.appearanceRetrievalEnabled = true;
+  config.maxCandidateDistanceMeters = 0.05;
+  config.retrievalMaxDistanceMeters = 5.0;
+  mapping::LoopDetector detector(config);
+
+  const std::optional<mapping::LoopConstraint> constraint =
+      detector.detect(harness.map, *harness.current);
+  ASSERT_TRUE(constraint.has_value()) << "外观候选没有把同一处的关键帧拉进来";
+  EXPECT_EQ(constraint->candidateId, harness.candidate->id());
+}
+
+/// 同一份地图、同一套闸门，只把外观检索关掉就认不回：证明差别来自候选生成，而不是校验。
+TEST(LoopDetector, DistanceModeMissesWhenTheRadiusIsTight) {
+  DetectorHarness harness;
+  mapping::LoopDetectorConfig config = testConfig();
+  config.appearanceRetrievalEnabled = false;
+  config.maxCandidateDistanceMeters = 0.05;
+  mapping::LoopDetector detector(config);
+
+  const std::optional<mapping::LoopConstraint> constraint =
+      detector.detect(harness.map, *harness.current);
+  EXPECT_FALSE(constraint.has_value()) << "距离候选在 5 cm 半径下不该看到远处的关键帧";
+}
+
+/// 描述子完全不重叠时，外观签名不能凭空造出候选（否则会白烧 PnP）。
+TEST(LoopDetector, AppearanceRejectsUnrelatedDescriptors) {
+  DetectorHarness harness;
+  FrameFeatureSet unrelated = observe(harness.camera, harness.currentPose, harness.points);
+  for (std::size_t row = 0; row < kPointCount; ++row) {
+    for (std::size_t byte = 0; byte < kDescriptorBytes; ++byte) {
+      unrelated.features.descriptors.at<unsigned char>(static_cast<int>(row),
+                                                       static_cast<int>(byte)) =
+          static_cast<unsigned char>(0xFFu);
+    }
+  }
+  const utils::Mat4 farPose = utils::makeTransform(Eigen::Matrix3d::Identity(),
+                                                   Eigen::Vector3d(3.0, 0.0, 0.0));
+  harness.map.addKeyFrame(3.0, farPose, std::move(unrelated.features), unrelated.depthMeters,
+                          &harness.camera);
+  mapping::LoopDetectorConfig config = testConfig();
+  config.appearanceRetrievalEnabled = true;
+  config.retrievalMaxDistanceMeters = 5.0;
+  mapping::LoopDetector detector(config);
+
+  const std::optional<mapping::LoopConstraint> constraint =
+      detector.detect(harness.map, *harness.current);
+  ASSERT_TRUE(constraint.has_value());
+  EXPECT_EQ(constraint->candidateId, harness.candidate->id())
+      << "外观候选把无关关键帧排到了候选队列前面";
+}
+
 }  // namespace sfc_slam::test

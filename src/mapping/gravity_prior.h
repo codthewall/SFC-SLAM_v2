@@ -34,9 +34,9 @@ namespace sfc_slam::mapping {
 /// 重力先验的构建参数。
 struct GravityPriorBuildConfig {
   /// 每隔多少个关键帧抽一帧做平面提取（太密没必要：相邻帧的法向几乎相同）。
-  std::size_t frameStride = 3;
+  std::size_t frameStride = 2;
   /// 最多用多少帧投票，控制离线耗时。
-  std::size_t maxFrames = 60;
+  std::size_t maxFrames = 240;
   /// 至少要有这么多帧给出可用平面，否则不建先验。
   std::size_t minFrames = 5;
   /// 平均合成向量长度的下限（0–1）。低于它认为各帧平面不一致，放弃先验。

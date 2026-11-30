@@ -42,7 +42,15 @@ void DepthResidualEdge::computeError() {
     _error(0) = kDegenerateError;
     return;
   }
-  _error(0) = pointCamera.z() - _measurement;
+  const double residual = pointCamera.z() - _measurement;
+  if (mOutlierMeters > 0.0 && std::abs(residual) > mOutlierMeters) {
+    // 被硬门摘掉：误差与雅可比一起置零，否则 J^T J 仍会把位姿往错的方向拉。
+    _error(0) = 0.0;
+    mGated = true;
+    return;
+  }
+  mGated = false;
+  _error(0) = residual;
 }
 
 Eigen::Matrix<double, 1, 6> DepthResidualEdge::jacobianWithRespectToPose() const {
@@ -53,6 +61,11 @@ Eigen::Matrix<double, 1, 6> DepthResidualEdge::jacobianWithRespectToPose() const
 }
 
 void DepthResidualEdge::linearizeOplus() {
+  if (mGated) {
+    // 被硬门摘掉的边不参与这一轮正规方程。
+    _jacobianOplusXi.setZero();
+    return;
+  }
   _jacobianOplusXi = jacobianWithRespectToPose();
 }
 

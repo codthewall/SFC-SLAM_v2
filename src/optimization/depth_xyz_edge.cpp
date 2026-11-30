@@ -56,7 +56,14 @@ void DepthXyzEdge::computeError() {
     _error(0) = kDegenerateError;
     return;
   }
-  _error(0) = pointCamera.z() - _measurement;
+  const double residual = pointCamera.z() - _measurement;
+  if (mOutlierMeters > 0.0 && std::abs(residual) > mOutlierMeters) {
+    _error(0) = 0.0;
+    mGated = true;
+    return;
+  }
+  mGated = false;
+  _error(0) = residual;
 }
 
 Eigen::Matrix<double, 1, 6> DepthXyzEdge::jacobianWithRespectToPose() const {
@@ -72,6 +79,11 @@ Eigen::Matrix<double, 1, 3> DepthXyzEdge::jacobianWithRespectToPoint() const {
 }
 
 void DepthXyzEdge::linearizeOplus() {
+  if (mGated) {
+    _jacobianOplusXi.setZero();
+    _jacobianOplusXj.setZero();
+    return;
+  }
   _jacobianOplusXi = jacobianWithRespectToPoint();
   _jacobianOplusXj = jacobianWithRespectToPose();
 }

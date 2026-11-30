@@ -60,6 +60,18 @@ class DepthResidualEdge : public g2o::BaseUnaryEdge<1, double, g2o::VertexSE3Exp
    */
   [[nodiscard]] Eigen::Matrix<double, 1, 6> jacobianWithRespectToPose() const;
 
+  /**
+   * @brief 深度残差的硬门（米）：超过它的观测整条丢掉。
+   *
+   * fr2_desk 全量实测：深度边残差 Huber 之后仍有 6.4 m 的离群（RMS 0.154 m、中位 0.011 m），
+   * 这些点来自 RGB-D 在窗边/反光面上的失效读数。Huber 只是把权重压小，方向错的梯度照样进
+   * 正规方程；硬门把整条边（误差与雅可比都置零）从这一轮里摘掉。
+   */
+  void setOutlierThreshold(double meters) { mOutlierMeters = meters; }
+
+  /// 当前硬门（米）；<= 0 表示关闭。
+  [[nodiscard]] double outlierThresholdMeters() const { return mOutlierMeters; }
+
   /// 相机系下的点；z <= 0 表示点在相机后方或贴着光心，该边没有意义。
   [[nodiscard]] Eigen::Vector3d pointInCamera() const;
 
@@ -71,6 +83,10 @@ class DepthResidualEdge : public g2o::BaseUnaryEdge<1, double, g2o::VertexSE3Exp
 
  private:
   Eigen::Vector3d mPointWorld = Eigen::Vector3d::Zero();
+  /// 深度残差硬门，米；<= 0 关闭。
+  double mOutlierMeters = 0.3;
+  /// 上一次 computeError 是否被硬门摘掉（雅可比因此也必须置零）。
+  bool mGated = false;
 };
 
 }  // namespace sfc_slam::optimization
