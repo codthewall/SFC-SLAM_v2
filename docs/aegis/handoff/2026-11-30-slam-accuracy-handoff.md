@@ -605,3 +605,135 @@ bash scripts/bench.sh round4          # 多序列，缺数据集自动跳过
 
 633/633 跟踪、105 KF、54898 点、ATE 0.062528 / 中位 0.055260 / 最大 0.139640、
 RPE 0.013226 / 0.591664°、wall 46 s（含全局 BA）。
+
+## 14. 第五轮：长序列诊断（fr2_desk）、四条修复与稠密建图
+
+### 14.0 交给下一位的三句话
+
+1. **「轨迹一抖一抖」在数据上不是抖动**：fr2_desk 全序列 y 向逐帧增量误差只有 1.7 mm、
+   加速度比 1.05、lag1 自相关 0.999——它是**25 s 周期的低频漂移**（极差 203 mm），
+   外加 roll/pitch 0.8–0.9° 的倾斜误差。做平滑、做抖动抑制都不会改善它。
+2. 四条按优先级做的修复把 fr2 ATE 从 90.5 mm 压到 **84.9 mm**（−6.2%），但每条的收益都在 1–3 mm
+   量级：闭环在 2940 帧里只认回 1 次，重力先验只覆盖 39/237 个关键帧。**剩下的误差不是靠加模块能消掉的，
+   得让姿态有逐段常驻的绝对参考。**
+3. fr1_desk2 的 633 帧指标在本轮改动后**尚未重跑**，合并前必须补一次（见 14.7 的待办）。
+
+### 14.1 为什么换到 fr2_desk
+
+fr1_desk2 只有 633 帧、9.9 m 路径、17 s，闭环和漂移都来不及发生；fr2_desk 是 2940 帧、
+98.8 s、18.9 m 真值路径，同一张桌子被反复看 8 次以上。本机数据集只有这两条
+（`E:/forwork/FishBot/rgbd_dataset_freiburg1_desk2`、`.../rgbd_dataset_freiburg2_desk`）。
+新配置 [config/tum_freiburg2_desk.yaml](../../../config/tum_freiburg2_desk.yaml)：
+fx 520.9 / fy 521.0 / cx 325.1 / cy 249.7，`LoopClosure.enabled: true`。
+
+### 14.2 指标演进（fr2_desk，2940 帧全量，Release）
+
+| 步骤 | 改动 | ATE RMSE | ATE 中位 | RPE 平移 | RPE 旋转 | 备注 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 基线 | 改动前 | 90.54 mm | 90.11 | 2.33 mm | 0.31° | 236 KF / 86389 点 / 98.8 s |
+| ① | 闭环候选改描述子外观检索 | 87.71 mm | — | 2.67 mm | 0.318° | 触发 1 次（KF220→KF6，内点 120，漂移 0.140 m） |
+| ① 放松版 | 校验门槛 60/40/0.5→40/28/0.35 | 89.27 mm | — | 2.69 mm | 0.319° | 2 次闭环，**反而更差，不采纳** |
+| ② | 平面门槛 400→180、0.25→0.12、3→4 cm | 85.46 mm | — | 2.66 mm | 0.318° | 重力先验覆盖 17→39 帧 |
+| ③ | 深度残差 0.3 m 硬门 | **84.93 mm** | 81.26 | **2.61 mm** | **0.310°** | 最大 123.62 mm |
+| ④ 对照 | `smoothTrajectory: false` | 85.00 mm | — | 5.41 mm | — | 抖动 1.73→3.06 mm，**不采纳** |
+
+逐轴（③ 之后）：x 52.26 / **y 64.99** / z 22.93 mm。姿态：roll 0.833°、pitch 0.932°、yaw 1.205°。
+单帧 y 增量误差 1.73 mm（中位 0.55），>10 mm 的帧 3/2243。
+
+### 14.3 根因证据（判断后续方向用）
+
+- y 误差 112 帧窗口均值：−27 → −84 → −113 → −35 → +63 → +88 → +48 → −69 mm，**周期约 25 s**。
+- y 增量加速度 38.0 vs 真值 36.2（比值 1.05）：没有抖动，只有缓慢走位。
+- pitch 误差与 y 误差的窗口相关 **−0.40**；roll RMS 0.833°。1° × 13 m ≈ 0.2 m，与实测同量级。
+- 闭环侧：`LoopCheck` 日志显示 PnP 与里程计位移差 ≤5 cm、转角差 0.3–2.5°，**不是误闭环**；
+  但 fr2 的环路真实漂移只有 3–10 cm，和修正引入的噪声同量级。
+- 全局 BA：236 帧 / 15230 点 / 115444 观测、9 迭代，残差 ≤2px 98932 条、>8px 58 条；
+  **深度残差 RMS 0.154 m、最大 6.42 m**（这就是 ③ 要修的东西）。
+
+### 14.4 改动清单（按提交）
+
+`15e77d4` 闭环配置化 + 各向异性权重 + 闭环窗口局部 BA（desk2 实测劣于基线，默认关）
+- `LoopClosureSettings` 十项进 YAML；`PoseGraphEdge::rotationWeight`；`refineLoopWindows()`
+- `kLoopEdgeRotationWeight = 0.4`（0.4 的 ATE 0.0647 优于 1.0 的 0.0742）
+
+`d20e2d6` 平面/重力先验（desk2 实测中性）
+- `src/mapping/plane_extractor.{h,cpp}`、`gravity_prior.{h,cpp}`、`src/optimization/gravity_edge.h`
+- 按方向聚类取最大簇（点积 > 0.94），前两簇势均力敌就放弃
+
+`9cbcdca` 外观检索闭环 + 平面门槛下调 + 深度残差硬门
+- `LoopDetectorConfig::{appearanceRetrievalEnabled, retrievalBins=8192, minSharedRatio=0.05, retrievalMaxDistanceMeters=4.0}`
+- 描述子按 8 字节切 4 段做 FNV-1a 落桶，签名按关键帧编号缓存在 `mSignatures`
+- `DepthResidualEdge/DepthXyzEdge::setOutlierThreshold(0.3)`：超门时**误差与雅可比一起置零**
+- `kDepthOutlierMeters = 0.3`（`g2o_optimizer.cpp`）
+
+测试：`test_mapping_loop_detector.cpp` +3（外观/距离对照/无关描述子）、
+`test_optimization_depth.cpp` +2（超门归零、关门保持原样）。
+
+### 14.5 复现命令
+
+```bash
+# 全量 fr2（约 4.5 min / 次）
+./build/msvc-release/sfc_slam_run.exe config/tum_freiburg2_desk.yaml
+./build/msvc/sfc_evaluate.exe "E:/forwork/FishBot/rgbd_dataset_freiburg2_desk/groundtruth.txt" \
+  results/fr2_desk_trajectory.txt --max-diff 0.02 --outlier 0.5 --label fr2 --out results/eval_fr2.txt
+node build/analyze_y.js "E:/forwork/FishBot/rgbd_dataset_freiburg2_desk/groundtruth.txt" results/fr2_desk_trajectory.txt
+
+# 稠密地图（ICP 融合位姿 + 融合）
+./build/msvc-release/sfc_tsdf_map.exe config/tum_freiburg2_desk.yaml --trajectory results/fr2_desk_trajectory.txt \
+  --icp --icp-stride 12 --icp-blend 20 --refined-out results/fr2_traj_icp.txt --out results/tsdf_fr2.ply
+./build/msvc-release/sfc_dense_map.exe build/dense_fr2b.yaml --trajectory results/fr2_traj_icp.txt \
+  --voxel 0.008 --pixel-stride 2 --min-observations 3 --min-neighbours 10 --out results/dense_fr2_icp.ply
+```
+
+出图：[fig_compare_fr2.png](../../../results/fig_compare_fr2.png)（轨迹）、
+[fig_dense_fr2.png](../../../results/fig_dense_fr2.png)（点云）、
+[fig_y_fr2_final.png](../../../results/fig_y_fr2_final.png)（y / 姿态）。
+
+### 14.6 本轮新踩的坑
+
+- **Horn 对齐的幂迭代在长序列上会收敛到错误特征向量**：`plot_compare_data.js` 对 fr2 算出
+  ATE 3662 mm。换 Jacobi 求 4×4 的 N 之后仍有 163.8 mm，第二个原因是**关联口径**：允许插值
+  跨真值空档会把 700 帧错配进来。正确口径是「必须有一个真值采样落在 0.02 s 内」，
+  与 `sfc_evaluate` 一致（2244 帧 → 86.49 mm）。参考实现：`build/mk_fr2_compare.js`。
+- **深度硬门必须连雅可比一起归零**：只把 `_error` 置 0 的话 `J^T J` 仍会把位姿往错方向拉。
+- `g2o::EdgeSE3Prior` 定义在 `VertexSE3`（Isometry3）上，本项目顶点是 sba 的
+  `VertexSE3Expmap`：`setVertex` 收基类指针、编译通过、运行期 `0xC0000005`。自定义边参照
+  `src/optimization/depth_edge.h`，`linearizeOplus` 用中心差分。
+- `src/optimization/gravity_edge.h` 只能 include `<g2o/core/base_unary_edge.h>` +
+  `<g2o/types/sba/vertex_se3_expmap.h>`；多带 `types_six_dof_expmap.h` 会与
+  `g2o_types_sba.dll` 撞 `LNK2005`。`sfc_optimization` 不链 spdlog，别在里面打日志。
+- MSYS 下 `cmd /c build\tmp_build.bat` 会被吃掉反斜杠，写 `cmd /c 'build\tmp_build.bat'`；
+  `cmd` 失败时 bash 仍返回 0，要看输出里的 `[cmake exit] N`。
+- 渲染脚本必须 ASCII-only（PowerShell 5.1 按 ANSI 解码无 BOM UTF-8 会吞引号），
+  抽稀要按坐标散列排序，按 y 排序取步长会画出水平条纹。
+
+### 14.7 待办（合并前必须做）
+
+1. **fr1_desk2 回归**：`build/probe633.sh post5 a` ×2，确认 ATE 仍在 0.062 附近、
+   跟踪 633/633。本轮的改动会改变 KF 与闭环路径，不能假设 fr1 不变。
+2. 提交里没有包含出图脚本的修复（`render_compare.ps1` 的页脚帧数还是写死 633），
+   要么参数化，要么把它当一次性工具。
+3. `scripts/bench.sh` 尚未覆盖 fr2；多序列基准表还是空的（本机只有两条序列）。
+
+### 14.8 后续优化方向（按预期收益排序）
+
+1. **逐段重力先验常驻**（最高优先）：现在重力方向来自全局一次估计、只给 39 个关键帧加约束。
+   改成每 N 帧重估一次并用 PoseGraph/BA 对全部关键帧的 roll/pitch 加一元边。
+   判据：fr2 roll RMS ≤0.5°、y RMS ≤45 mm、ATE ≤75 mm。代价：需要扩展
+   `Optimizer::localBundleAdjustment` 的接口（当前签名只吃 frames/points/observations），
+   约 300–500 行，外加全部测试替身。
+2. **深度尺度自标定**：真值/估计路径比 1.048，说明深度还有 ~5% 的系统偏差。
+   用平面尺寸一致性或对极约束在线估一个 s，比调 `depthSigmaMeters` 更对症。
+3. **闭环召回**：fr2 只认回 1 次，说明外观检索的召回不够（`minSharedRatio=0.05`、
+   `maxCandidates=3`、每关键帧只检一次）。可先用真值算出「应该有多少次重访」作为上界，
+   再按召回率调参，而不是像本轮那样只盯 ATE（放松门槛那次 2 次闭环反而更差）。
+4. **前端吞吐**：fr2 92 ms/帧（track 33.8% + local BA 25.3% + extract 23.8%）。
+   要 30 fps 得让 extract 与 BA 并行、或把 nFeatures 从 1000 降到 700 换特征数。
+5. **TSDF 表面仍稀疏**：现在的实现沿射线步进更新体素，2 像素步长会漏格；
+   要出连续网格得上 projective TSDF + marching cubes（OpenCV 没有，需要自己写或引 vcpkg 包）。
+6. **补数据集**：闭环与重力先验的收益只有 fr1_room（800+ 帧、有真实回访）和 fr3_office 才能验证。
+
+### 14.9 不得回退的三项
+
+`pinNewestKeyFrame=true`、`kFoldMeasuredDepthIntoPointPosition=false`、深度门 10 cm。
+三者都是前几轮用血换来的，改动前先读 §5.4。
