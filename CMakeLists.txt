@@ -245,6 +245,10 @@ target_link_libraries(sfc_slam_run PRIVATE sfc_system)
 add_executable(sfc_evaluate tools/evaluate_trajectory.cpp)
 target_link_libraries(sfc_evaluate PRIVATE sfc_io)
 
+# 稠密建图离线工具：用已算好的轨迹把 RGB-D 反投影成彩色点云（Ply + 预览 CSV）。
+add_executable(sfc_dense_map tools/dense_map.cpp)
+target_link_libraries(sfc_dense_map PRIVATE sfc_io sfc_camera sfc_utils opencv_core)
+
 # ---------------------------------------------------------------------------
 # 测试
 # ---------------------------------------------------------------------------
