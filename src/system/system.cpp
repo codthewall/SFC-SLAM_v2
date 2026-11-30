@@ -48,6 +48,12 @@ namespace {
 /// 系统版本串，与 `config/tum_rgbd.yaml` 的里程碑保持一致。
 constexpr const char* kVersion = "0.1.0";
 
+/// 上一帧特征数低于目标的这个比例时，本帧改用降级阈值重提（见 OrbExtractorConfig）。
+///
+/// 取 0.5：desk2 第 149–167 帧的实测塌方是 1000 → 147，正常帧稳定在 750 以上，
+/// 0.5 这条线能把「真的塌了」和「少了三成」分开，不会因为轻微波动就换阈值。
+constexpr double kAdaptiveFeatureRatio = 0.5;
+
 }  // namespace
 
 System::Impl::Impl(io::Settings settingsIn, SystemDependencies dependencies)
@@ -119,10 +125,23 @@ FrameReport System::trackRgbd(const io::Frame& frame) {
   ++mImpl->framesProcessed;
   ++mImpl->timings.frames;
   // 立即调用 lambda 让计时对象的作用域精确等于这一次提取，同时保住 const。
+  // 降级判据只看上一帧：纹理是连续变化的，上一帧塌了本帧大概率还塌，
+  // 恢复后下一帧自动回到主阈值，不需要额外的迟滞状态。
+  const bool needsRelaxed = mImpl->lastFeatureCount > 0 &&
+                            static_cast<double>(mImpl->lastFeatureCount) <
+                                kAdaptiveFeatureRatio *
+                                    static_cast<double>(mImpl->settings.orbExtractor.nFeatures);
   const features::Features extracted = [&] {
     const ScopedStageTimer stage(mImpl->timings.extractMillis);
+    if (needsRelaxed) {
+      spdlog::debug("System: 时间戳 {:.3f} 上一帧只有 {} 个特征，本帧用降级阈值 {} 提取",
+                    frame.timestamp, mImpl->lastFeatureCount,
+                    mImpl->settings.orbExtractor.relaxedFastThreshold);
+      return mImpl->extractor->extractRelaxed(frame.color, cv::Mat());
+    }
     return mImpl->extractor->extract(frame.color, cv::Mat());
   }();
+  mImpl->lastFeatureCount = extracted.keyPoints.size();
   if (extracted.empty()) {
     ++mImpl->framesFailed;
     report.status = FrameStatus::kTrackFailed;

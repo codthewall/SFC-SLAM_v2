@@ -102,8 +102,15 @@ TEST(Settings, RejectsNegativeParallaxFloor) {
   ASSERT_NE(findError(errors, "Tracking.keyFrameMinParallaxDeg"), nullptr) << describeErrors(errors);
 }
 
-TEST(Settings, RejectsNegativeLocalMapKeyFrames) {
-  // 0 合法（只用参考帧自己的点），负数没有意义。
+TEST(Settings, RejectsRelaxedFastAboveInitialThreshold) {
+  // 降级阈值比 iniThFAST 还高就成了「升级」：调参时会得到与预期相反的结果。
+  const std::string broken = replaceOnce(std::string(kValidConfig), "  minThFAST: 7",
+                                         "  minThFAST: 7\n  relaxedFAST: 24");
+  const SettingsErrors errors = loadErr(broken);
+  ASSERT_NE(findError(errors, "ORBExtractor.relaxedFAST"), nullptr) << describeErrors(errors);
+}
+
+TEST(Settings, RejectsNegativeLocalMapKeyFrames) {  // 0 合法（只用参考帧自己的点），负数没有意义。
   const std::string broken = replaceOnce(std::string(kValidConfig), "  keyFrameMinInlierCount: 20",
                                          "  keyFrameMinInlierCount: 20\n  localMapKeyFrames: -3");
   const SettingsErrors errors = loadErr(broken);

@@ -41,6 +41,7 @@ TEST(Settings, LoadsFullConfigWithExactValues) {
   EXPECT_EQ(settings.orbExtractor.fastThreshold, 20);
   EXPECT_EQ(settings.orbExtractor.minFastThreshold, 7);
   EXPECT_EQ(settings.orbExtractor.gridCellSize, 32);
+  EXPECT_EQ(settings.orbExtractor.relaxedFastThreshold, 12);
 
   EXPECT_DOUBLE_EQ(settings.featureMatcher.nnRatio, 0.7);
   EXPECT_EQ(settings.featureMatcher.maxHammingDistance, 64);
@@ -189,6 +190,19 @@ TEST(Settings, DescribeErrorsListsEveryEntry) {
   EXPECT_NE(text.find("2 处"), std::string::npos);
   EXPECT_NE(text.find("Camera.fx"), std::string::npos);
   EXPECT_NE(text.find("Tracking.minInliers"), std::string::npos);
+}
+
+TEST(Settings, RelaxedFastThresholdDefaultsWhenAbsent) {
+  // relaxedFAST 是后加的可选字段：旧配置缺项时取代码默认 12，不能因为缺字段加载失败。
+  const Settings settings = loadOk(kValidConfig);
+  EXPECT_EQ(settings.orbExtractor.relaxedFastThreshold, 12);
+}
+
+TEST(Settings, LoadsOptionalRelaxedFastThreshold) {
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "  minThFAST: 7", "  minThFAST: 7\n  relaxedFAST: 9");
+  const Settings settings = loadOk(injected);
+  EXPECT_EQ(settings.orbExtractor.relaxedFastThreshold, 9);
 }
 
 }  // namespace

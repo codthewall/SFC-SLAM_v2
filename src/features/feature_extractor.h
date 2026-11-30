@@ -77,6 +77,21 @@ class FeatureExtractor {
   [[nodiscard]] virtual Features extract(const cv::Mat& image, const cv::Mat& mask) const = 0;
 
   /**
+   * @brief 用更宽松的阈值再提一次，用于纹理塌方时自救。
+   *
+   * 默认实现直接退回 extract：不保证所有实现都有「更宽松」这档，
+   * 声明它的目的是让上层（System）在只知道抽象接口的情况下也能提出这个请求，
+   * 而不需要 dynamic_cast 到具体实现。
+   *
+   * @param image 单通道 8 位灰度图。
+   * @param mask 可选掩码；空矩阵表示全图。
+   * @return 提取结果；实现不支持降级时与 extract 完全一致。
+   */
+  [[nodiscard]] virtual Features extractRelaxed(const cv::Mat& image, const cv::Mat& mask) const {
+    return extract(image, mask);
+  }
+
+  /**
    * @brief 提取器名称，用于日志与配置校验。
    */
   [[nodiscard]] virtual const char* name() const = 0;

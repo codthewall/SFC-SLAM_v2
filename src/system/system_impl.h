@@ -77,6 +77,8 @@ struct System::Impl {
   std::size_t framesProcessed = 0;
   std::size_t framesTracked = 0;
   std::size_t framesFailed = 0;
+  /// 上一帧提取到的特征数：自适应提取用它判断纹理是否塌方（0 表示还没有上一帧）。
+  std::size_t lastFeatureCount = 0;
   /// 分段耗时累加（P0-2 埋点），运行结束在 shutdown 里汇总输出一次。
   StageTimings timings;
 

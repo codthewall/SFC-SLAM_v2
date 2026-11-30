@@ -190,6 +190,9 @@ features::OrbExtractorConfig readOrb(Reader& reader) {
   orb.fastThreshold = reader.require<int>(section, prefix, "iniThFAST", orb.fastThreshold);
   orb.minFastThreshold = reader.require<int>(section, prefix, "minThFAST", orb.minFastThreshold);
   orb.gridCellSize = reader.require<int>(section, prefix, "gridCellSize", orb.gridCellSize);
+  // 降级阈值是后加的可选字段：缺项时取默认 12，旧配置不需要同步修改。
+  orb.relaxedFastThreshold =
+      reader.optional<int>(section, prefix, "relaxedFAST", orb.relaxedFastThreshold);
 
   checkIntAtLeast(reader, prefix + ".nFeatures", orb.nFeatures, 1);
   checkIntAtLeast(reader, prefix + ".nLevels", orb.nLevels, 1);
@@ -201,6 +204,12 @@ features::OrbExtractorConfig readOrb(Reader& reader) {
     reader.invalid(prefix + ".minThFAST",
                    fmt::format("最小阈值 {} 不应大于初始阈值 {}", orb.minFastThreshold,
                                orb.fastThreshold));
+  }
+  checkIntAtLeast(reader, prefix + ".relaxedFAST", orb.relaxedFastThreshold, 1);
+  if (orb.relaxedFastThreshold > orb.fastThreshold) {
+    reader.invalid(prefix + ".relaxedFAST",
+                   fmt::format("降级阈值 {} 不应大于 iniThFAST {}：降级只能更宽松",
+                               orb.relaxedFastThreshold, orb.fastThreshold));
   }
 
   return orb;

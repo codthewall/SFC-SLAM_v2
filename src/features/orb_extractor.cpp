@@ -40,6 +40,18 @@ void validateConfig(const OrbExtractorConfig& config) {
     throw std::invalid_argument("OrbExtractor: oversampleFactor 必须为正，当前 " +
                                 std::to_string(config.oversampleFactor));
   }
+  // 降级阈值必须为正且不高于主阈值：比主阈值还高就不是「降级」，
+  // 而是悄悄换了另一套更强的提取策略，调参时会得到反直觉的结果。
+  if (config.relaxedFastThreshold <= 0) {
+    throw std::invalid_argument("OrbExtractor: relaxedFastThreshold 必须为正，当前 " +
+                                std::to_string(config.relaxedFastThreshold));
+  }
+  if (config.relaxedFastThreshold > config.fastThreshold) {
+    throw std::invalid_argument("OrbExtractor: relaxedFastThreshold(" +
+                                std::to_string(config.relaxedFastThreshold) +
+                                ") 不应高于 fastThreshold(" + std::to_string(config.fastThreshold) +
+                                ")：降级阈值只能更宽松");
+  }
 }
 
 /// 把输入图规整成单通道 8 位灰度图；无法转换时返回空矩阵。
@@ -154,14 +166,35 @@ std::vector<int> OrbExtractor::selectUniformly(const std::vector<cv::KeyPoint>& 
 }
 
 Features OrbExtractor::extract(const cv::Mat& image, const cv::Mat& mask) const {
+  return extractWith(mOrb, image, mask);
+}
+
+Features OrbExtractor::extractRelaxed(const cv::Mat& image, const cv::Mat& mask) const {
+  if (!mRelaxedOrb) {
+    mRelaxedOrb = cv::ORB::create(
+        /*nfeatures=*/mConfig.nFeatures * mConfig.oversampleFactor,
+        /*scaleFactor=*/static_cast<float>(mConfig.scaleFactor),
+        /*nlevels=*/mConfig.nLevels,
+        /*edgeThreshold=*/mConfig.edgeThreshold,
+        /*firstLevel=*/0,
+        /*WTA_K=*/2,
+        /*scoreType=*/cv::ORB::HARRIS_SCORE,
+        /*patchSize=*/mConfig.patchSize,
+        /*fastThreshold=*/mConfig.relaxedFastThreshold);
+  }
+  return extractWith(mRelaxedOrb, image, mask);
+}
+
+Features OrbExtractor::extractWith(const cv::Ptr<cv::ORB>& orb, const cv::Mat& image,
+                                   const cv::Mat& mask) const {
   const cv::Mat gray = toGray(image);
-  if (gray.empty()) {
+  if (gray.empty() || !orb) {
     return {};
   }
 
   std::vector<cv::KeyPoint> detectedKeyPoints;
   cv::Mat detectedDescriptors;
-  mOrb->detectAndCompute(gray, mask, detectedKeyPoints, detectedDescriptors, false);
+  orb->detectAndCompute(gray, mask, detectedKeyPoints, detectedDescriptors, false);
 
   if (detectedKeyPoints.empty() || detectedDescriptors.empty()) {
     return {};

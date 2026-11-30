@@ -74,6 +74,30 @@ cv::Mat makeFlatImage(int width = 640, int height = 480) {
   return cv::Mat(height, width, CV_8UC1, cv::Scalar(128));
 }
 
+/**
+ * @brief 低对比度棋盘：相邻格只差 `contrast` 个灰度级。
+ *
+ * 用来区分主阈值与降级阈值。实测（480×480、格宽 40 px、OpenCV 4.x HARRIS_SCORE）：
+ * 对比度 32 在 fastThreshold=20 下检出 0 点、在 12 下检出 40 点，
+ * 正好是自适应的两极样本。
+ *
+ * 注意 ORB 的有效检出边界并不等于 fastThreshold 本身：对比度 16 要到阈值 4 才出点，
+ * 因为金字塔与 HARRIS 打分都在压低弱边界的响应，所以这里用 32 而不是「略高于阈值」的数。
+ */
+cv::Mat makeLowContrastCheckerboard(int contrast = 32, int size = 480, int squareSize = 40) {
+  cv::Mat image(size, size, CV_8UC1, cv::Scalar(100));
+  for (int y = 0; y < size; y += squareSize) {
+    for (int x = 0; x < size; x += squareSize) {
+      const bool isBright = ((x / squareSize) + (y / squareSize)) % 2 == 0;
+      if (isBright) {
+        cv::rectangle(image, cv::Rect(x, y, squareSize, squareSize),
+                      cv::Scalar(100 + contrast), cv::FILLED);
+      }
+    }
+  }
+  return image;
+}
+
 }  // namespace
 
 // ---------- 配置校验 ----------
@@ -141,6 +165,56 @@ TEST(OrbExtractor, ReturnsEmptyOnEmptyInput) {
   const camera::PinholeRgbdCamera camera(makeIdealIntrinsics());
   const OrbExtractor extractor(camera, makeConfig());
   EXPECT_TRUE(extractor.extract(cv::Mat{}, {}).empty());
+}
+
+// ---------- 自适应（降级阈值）提取 ----------
+
+TEST(OrbExtractor, RelaxedThresholdRecoversLowContrastCorners) {
+  const camera::PinholeRgbdCamera camera(makeIdealIntrinsics());
+  const OrbExtractor extractor(camera, makeConfig());
+  const cv::Mat lowContrast = makeLowContrastCheckerboard();
+
+  // 对比度 32 在主阈值 20 下检不出点，这正是「纹理塌方」的形态。
+  EXPECT_TRUE(extractor.extract(lowContrast, {}).empty());
+  // 同一张图换 12 的阈值能捞回角点，塌方才有恢复的可能。
+  const Features relaxed = extractor.extractRelaxed(lowContrast, {});
+  ASSERT_FALSE(relaxed.empty());
+  EXPECT_GT(relaxed.size(), std::size_t{20});
+  EXPECT_EQ(relaxed.descriptors.rows, static_cast<int>(relaxed.size()));
+}
+
+TEST(OrbExtractor, RelaxedThresholdKeepsNormalImagesUnchanged) {
+  const camera::PinholeRgbdCamera camera(makeIdealIntrinsics());
+  const OrbExtractor extractor(camera, makeConfig());
+  const cv::Mat textured = makeCheckerboard();
+
+  // 高对比度图上两个阈值看过同一批角点，结果应当完全一致——
+  // 若不一致，说明降级分支悄悄换了别的提取行为（比如改了层数）。
+  const Features normal = extractor.extract(textured, {});
+  const Features relaxed = extractor.extractRelaxed(textured, {});
+  ASSERT_EQ(normal.size(), relaxed.size());
+  EXPECT_EQ(normal.descriptors.rows, relaxed.descriptors.rows);
+}
+
+TEST(OrbExtractor, RelaxedThresholdIsReusable) {
+  const camera::PinholeRgbdCamera camera(makeIdealIntrinsics());
+  const OrbExtractor extractor(camera, makeConfig());
+  const cv::Mat lowContrast = makeLowContrastCheckerboard();
+
+  // 第二次调用走的是已经创建好的降级实例，结果必须与第一次完全相同（确定性）。
+  const Features first = extractor.extractRelaxed(lowContrast, {});
+  const Features second = extractor.extractRelaxed(lowContrast, {});
+  ASSERT_EQ(first.size(), second.size());
+  for (std::size_t index = 0; index < first.size(); ++index) {
+    EXPECT_EQ(first.keyPoints[index].pixel, second.keyPoints[index].pixel);
+  }
+}
+
+TEST(OrbExtractor, RejectsRelaxedThresholdHigherThanPrimary) {
+  const camera::PinholeRgbdCamera camera(makeIdealIntrinsics());
+  OrbExtractorConfig config = makeConfig();
+  config.relaxedFastThreshold = config.fastThreshold + 1;
+  EXPECT_THROW(OrbExtractor(camera, config), std::invalid_argument);
 }
 
 TEST(OrbExtractor, AcceptsColorImageByConvertingToGray) {

@@ -55,6 +55,10 @@ ORBExtractor:
   iniThFAST: 20
   minThFAST: 7
 
+  # 降级阈值（可选，缺省 12）：上一帧特征数塌到 nFeatures 一半以下时，
+  # 本帧改用这个更宽松的阈值重提，避免纹理稀疏段直接把跟踪拖死。
+  relaxedFAST: 12
+
   # 特征点均匀化网格边长（像素），0 表示不做网格化
   gridCellSize: 32
 
@@ -114,6 +118,13 @@ Tracking:
   keyFrameEmergencyTrackedRatio: 0.25
   # 内点绝对数量下限。
   keyFrameMinInlierCount: 20
+
+  # 视差闸门（可选，缺省 2.0）：相对参考帧的中位视差小于该角度就不插帧，
+  # 插进去也三角化不出新点。0 表示关闭；紧急插帧与「达到最大间隔」不受约束。
+  keyFrameMinParallaxDeg: 2.0
+
+  # 局部地图候选规模（可选，缺省 10）：参考帧之外再投影多少个共视邻居的点。
+  localMapKeyFrames: 10
 
 # ---------------------------------------------------------------------------
 # 局部建图
