@@ -41,6 +41,15 @@ struct EvaluationConfig {
   bool alignForAte = true;
   /// 单点误差超过该值（米）时单独计数，便于发现离群段。
   double outlierThresholdMeters = 0.5;
+  /**
+   * @brief 是否额外报一次「放开尺度」的相似对齐诊断。
+   *
+   * 默认关。它只回答一个问题：剩余 ATE 里有多少是整体尺度偏差造成的
+   * （`similarityScale` 与真值的偏离量就是深度尺度的相对误差）。放开尺度后
+   * ATE 必然变小，因此这个数字**不能**进验收口径——RGB-D 有度量深度，
+   * 缩放到真值大小会把真实的尺度漂移掩盖掉（见文件头）。
+   */
+  bool similarityDiagnostic = false;
 };
 
 /// 配对结果：一条估计对应一条真值。
@@ -89,6 +98,12 @@ struct EvaluationResult {
   utils::Mat4 alignment = utils::identityTransform();
   /// ATE 超过 `outlierThresholdMeters` 的点数。
   std::size_t outlierCount = 0;
+  /// 尺度诊断是否可用（`similarityDiagnostic` 打开且解得出）。
+  bool similarityAvailable = false;
+  /// 放开尺度后的最小二乘尺度比：真值 ≈ s·R·估计 + t。s<1 表示估计偏大。
+  double similarityScale = 1.0;
+  /// 放开尺度后的 ATE RMSE（米）。诊断用，不进验收。
+  double ateRmseSimilarity = 0.0;
 };
 
 using EvaluationOutcome = std::variant<EvaluationResult, EvaluationError>;

@@ -112,13 +112,28 @@ std::vector<TrajectoryPair> associateTrajectories(const std::vector<TrajectorySa
   return pairs;
 }
 
-std::optional<utils::Mat4> estimateAlignment(const std::vector<TrajectoryPair>& pairs) {
+namespace {
+
+/// 最小二乘对齐的结果：`reference ≈ scale * rotation * estimate + translation`。
+///
+/// `scale` 只在对齐显式放开尺度时才可能不等于 1；默认的 ATE 口径永远是刚体
+/// （见 `EvaluationConfig::alignForAte` 的注释）。
+struct AlignmentFit {
+  utils::Mat3 rotation = utils::Mat3::Identity();
+  utils::Vec3 translation = utils::Vec3::Zero();
+  double scale = 1.0;
+};
+
+/// 用 Umeyama 算法解对齐；`withScale` 为真时同时解尺度（Sim(3)）。
+///
+/// @param pairs 已关联的配对。
+/// @param withScale 是否放开尺度。
+/// @return 点数不足或分布退化（共线、重合）时返回空。
+std::optional<AlignmentFit> fitAlignment(const std::vector<TrajectoryPair>& pairs, bool withScale) {
   if (pairs.size() < kMinimumPairsForStats) {
     return std::nullopt;
   }
 
-  // Umeyama（不含尺度）：RGB-D 有度量深度，放开尺度会把整条轨迹缩到真值大小，
-  // ATE 凭空变小，掩盖真实漂移。
   utils::Vec3 referenceMean = utils::Vec3::Zero();
   utils::Vec3 estimateMean = utils::Vec3::Zero();
   for (const TrajectoryPair& pair : pairs) {
@@ -130,17 +145,21 @@ std::optional<utils::Mat4> estimateAlignment(const std::vector<TrajectoryPair>& 
   estimateMean /= count;
 
   Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+  double estimateSpread = 0.0;
   for (const TrajectoryPair& pair : pairs) {
-    covariance += (utils::translationOf(pair.reference) - referenceMean) *
-                  (utils::translationOf(pair.estimate) - estimateMean).transpose();
+    const utils::Vec3 referenceOffset = utils::translationOf(pair.reference) - referenceMean;
+    const utils::Vec3 estimateOffset = utils::translationOf(pair.estimate) - estimateMean;
+    covariance += referenceOffset * estimateOffset.transpose();
+    estimateSpread += estimateOffset.squaredNorm();
   }
   covariance /= count;
+  estimateSpread /= count;
 
   const Eigen::JacobiSVD<Eigen::Matrix3d> svd(covariance, Eigen::ComputeFullU | Eigen::ComputeFullV);
   const Eigen::Vector3d singular = svd.singularValues();
   if (!(singular[0] > 0.0) || singular[1] < kMinimumSingularRatio * singular[0]) {
     // 点近似共线：绕这条线的旋转在残差上完全不可见，强行解只会给出随机朝向。
-    spdlog::warn("Evaluation: 轨迹近似共线，SE(3) 对齐解不出旋转");
+    spdlog::warn("Evaluation: 轨迹近似共线，对齐解不出旋转");
     return std::nullopt;
   }
 
@@ -155,10 +174,51 @@ std::optional<utils::Mat4> estimateAlignment(const std::vector<TrajectoryPair>& 
   // H^T = U Σ V^T，因此把 est 转到 ref 的旋转是 U S V^T。写成 V S U^T 会把
   // 旋转转置成它的反向旋转——两个纯平移的相对偏移下 U=V=I 看不出来，一旦
   // 出现真实转角就会把 ATE 抬高数倍（实测 desk2 全量 0.105 m → 0.586 m）。
-  const utils::Mat3 rotation = u * correction * v.transpose();
-  const utils::Vec3 translation = referenceMean - rotation * estimateMean;
-  return utils::makeTransform(rotation, translation);
+  AlignmentFit fit;
+  fit.rotation = u * correction * v.transpose();
+  if (withScale) {
+    // Umeyama 的尺度：s = tr(D Σ) / σ_est²，D 是反射纠正矩阵。
+    // 分子取「纠正后奇异值的加权和」，分母是估计轨迹相对自身质心的均方半径；
+    // 两者都是二阶量，因此 s 对整条轨迹是全局最小二乘意义下的最优缩放。
+    if (!(estimateSpread > 0.0)) {
+      spdlog::warn("Evaluation: 估计轨迹退化成一点，解不出尺度");
+      return std::nullopt;
+    }
+    fit.scale = (singular.array() * Eigen::Vector3d(correction.diagonal()).array()).sum() /
+                estimateSpread;
+    if (!(fit.scale > 0.0) || !std::isfinite(fit.scale)) {
+      return std::nullopt;
+    }
+  }
+  fit.translation = referenceMean - fit.scale * fit.rotation * estimateMean;
+  return fit;
 }
+
+}  // namespace
+
+std::optional<utils::Mat4> estimateAlignment(const std::vector<TrajectoryPair>& pairs) {
+  const std::optional<AlignmentFit> fit = fitAlignment(pairs, false);
+  if (!fit.has_value()) {
+    return std::nullopt;
+  }
+  return utils::makeTransform(fit->rotation, fit->translation);
+}
+
+namespace {
+
+/// 对齐后的逐点平移误差（米）；`scale` 为 1 时是标准 ATE 口径。
+std::vector<double> absoluteErrors(const std::vector<TrajectoryPair>& pairs, const AlignmentFit& fit) {
+  std::vector<double> errors;
+  errors.reserve(pairs.size());
+  for (const TrajectoryPair& pair : pairs) {
+    const utils::Vec3 predicted = fit.scale * fit.rotation * utils::translationOf(pair.estimate) +
+                                  fit.translation;
+    errors.push_back((predicted - utils::translationOf(pair.reference)).norm());
+  }
+  return errors;
+}
+
+}  // namespace
 
 EvaluationOutcome evaluateTrajectory(const std::vector<TrajectorySample>& reference,
                                      const std::vector<TrajectorySample>& estimate,
@@ -184,26 +244,21 @@ EvaluationOutcome evaluateTrajectory(const std::vector<TrajectorySample>& refere
   result.pairCount = pairs.size();
 
   // 对齐用全部关联对；对齐不上就退化为不对齐，仍然给出 ATE（只是值会更大）。
-  // 这里必须先把结果存下来：连写两次 estimateAlignment 会做两次 SVD，而且拿
+  // 这里必须先把结果存下来：连写两次 fitAlignment 会做两次 SVD，而且拿
   // 两次结果里的不同副本比对，逻辑上自相矛盾。
-  utils::Mat4 alignment = utils::identityTransform();
+  AlignmentFit fit;
   if (config.alignForAte) {
-    const std::optional<utils::Mat4> estimated = estimateAlignment(pairs);
-    if (estimated.has_value()) {
-      alignment = *estimated;
+    if (const std::optional<AlignmentFit> estimated = fitAlignment(pairs, false)) {
+      fit = *estimated;
       result.aligned = true;
     } else {
       spdlog::warn("Evaluation: SE(3) 对齐失败，ATE 按未对齐计算");
     }
   }
-  result.alignment = alignment;
+  result.alignment = utils::makeTransform(fit.rotation, fit.translation);
 
-  std::vector<double> ateValues;
-  ateValues.reserve(pairs.size());
-  for (const TrajectoryPair& pair : pairs) {
-    const utils::Mat4 aligned = alignment * pair.estimate;
-    const double error = (utils::translationOf(aligned) - utils::translationOf(pair.reference)).norm();
-    ateValues.push_back(error);
+  const std::vector<double> ateValues = absoluteErrors(pairs, fit);
+  for (const double error : ateValues) {
     if (error > config.outlierThresholdMeters) {
       ++result.outlierCount;
     }
@@ -215,6 +270,18 @@ EvaluationOutcome evaluateTrajectory(const std::vector<TrajectorySample>& refere
   result.ateMedian = ateStats.median;
   result.ateMax = ateStats.max;
   result.ateStd = ateStats.standardDeviation;
+
+  // 尺度诊断（可选）：放开尺度再解一次，报告「剩余误差里有多少是整体尺度偏差」。
+  // 它绝不替换上面的 ATE——放开尺度能让数字凭空变小，只适合定位问题。
+  if (config.similarityDiagnostic && result.aligned) {
+    if (const std::optional<AlignmentFit> similarity = fitAlignment(pairs, true)) {
+      result.similarityAvailable = true;
+      result.similarityScale = similarity->scale;
+      result.ateRmseSimilarity = summarize(absoluteErrors(pairs, *similarity)).rmse;
+    } else {
+      spdlog::warn("Evaluation: 相似对齐（含尺度）解不出来，跳过尺度诊断");
+    }
+  }
 
   // RPE：相邻关联对之间的相对位姿误差。不做全局对齐——RPE 的用途正是看局部
   // 漂移，先对齐等于把要测的东西抹掉了。
@@ -272,6 +339,11 @@ std::string describeEvaluation(const EvaluationResult& result, const std::string
   stream << "RPE 平移均值 : " << result.rpeTranslationMean << " m\n";
   stream << "RPE 旋转 RMSE: " << result.rpeRotationRmseDegrees << " deg\n";
   stream << "RPE 旋转均值 : " << result.rpeRotationMeanDegrees << " deg\n";
+  if (result.similarityAvailable) {
+    stream << "尺度诊断     : 最优尺度比 " << result.similarityScale
+           << "（放开尺度后 ATE RMSE " << result.ateRmseSimilarity
+           << " m，仅用于判断尺度偏差，不进验收）\n";
+  }
   return stream.str();
 }
 

@@ -239,7 +239,9 @@ TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {
   };
 
   const Settings fr2 = loadPath(std::string(SFC_SOURCE_DIR) + "/config/tum_freiburg2_desk.yaml");
-  EXPECT_DOUBLE_EQ(fr2.optimization.depthOutlierMeters, 0.3);
+  // 深度硬门在本树上对 fr2 是微负收益（0.3 → 85.706 mm、0.0 → 85.455 mm），故关；
+  // 重力先验是唯一稳定为正的序列级开关（关掉 85.455 → 86.874 mm）。
+  EXPECT_DOUBLE_EQ(fr2.optimization.depthOutlierMeters, 0.0);
   EXPECT_TRUE(fr2.optimization.gravityPriorEnabled);
 
   const Settings fr1 = loadPath(std::string(SFC_SOURCE_DIR) + "/config/tum_freiburg1_desk2.yaml");

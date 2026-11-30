@@ -360,5 +360,8 @@ TEST(TrajectoryEvaluation, DescribeEvaluationListsBothMetrics) {
   EXPECT_NE(text.find(" deg"), std::string::npos);
 }
 
+// 尺度诊断（similarityDiagnostic）的用例在 test_trajectory_evaluation_similarity.cpp，
+// 见 CODE-RULES.md 的 R-035。
+
 }  // namespace
 }  // namespace sfc_slam

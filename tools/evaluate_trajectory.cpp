@@ -46,6 +46,7 @@ struct Options {
   double maxTimeDifference = 0.02;
   double outlierThresholdMeters = 0.5;
   bool align = true;
+  bool similarity = false;
 };
 
 /// 打印用法；调用方负责返回退出码。
@@ -53,6 +54,7 @@ void printUsage(std::ostream& stream) {
   stream << "用法：sfc_evaluate <真值轨迹> <估计轨迹> [选项]\n"
          << "  --max-diff <秒>   时间戳关联上限（默认 0.02）\n"
          << "  --no-align        不做 SE(3) 对齐\n"
+         << "  --similarity      额外报放开尺度的诊断（不进验收口径）\n"
          << "  --outlier <米>    离群点阈值（默认 0.5）\n"
          << "  --label <名字>    报告标题里的名字\n"
          << "  --out <路径>      报告另存一份到文件\n"
@@ -84,6 +86,10 @@ std::optional<Options> parseArguments(int argc, char** argv) {
     }
     if (argument == "--no-align") {
       options.align = false;
+      continue;
+    }
+    if (argument == "--similarity") {
+      options.similarity = true;
       continue;
     }
     const bool needsValue =
@@ -189,6 +195,7 @@ int main(int argc, char** argv) {
   config.maxTimeDifference = options->maxTimeDifference;
   config.alignForAte = options->align;
   config.outlierThresholdMeters = options->outlierThresholdMeters;
+  config.similarityDiagnostic = options->similarity;
 
   const sfc_slam::io::EvaluationOutcome outcome =
       sfc_slam::io::evaluateTrajectory(*reference, *estimate, config);
