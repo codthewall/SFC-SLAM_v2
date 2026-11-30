@@ -12,7 +12,7 @@ TRAJ=results/probe633_final_b.txt          # 或 scripts/bench.sh 产出的 resu
 node tools/figures/plot_traj_data.js    "$GT" "$TRAJ" build/fig1   # 对齐后的 gt/est/err CSV
 node tools/figures/plot_compare_data.js "$GT" "$TRAJ" build/fig1   # 累积里程/直方图/双视图 CSV
 
-powershell -NoProfile -File tools/figures/render_result.ps1  -Prefix build/fig1 -Out results/fig_result.png
+powershell -NoProfile -File tools/figures/render_result.ps1  -Prefix build/fig1 -Log results/probe633_final_b.log -Out results/fig_result.png
 powershell -NoProfile -File tools/figures/render_compare.ps1 -Prefix build/fig1 -Out results/fig_compare.png
 ```
 
@@ -30,4 +30,4 @@ powershell -NoProfile -File tools/figures/render_compare.ps1 -Prefix build/fig1 
 - 对齐：Horn 四元数法，只用时间戳关联成功（`|Δt| ≤ 0.02 s`）的采样点，**不估尺度**（TUM 约定）。
 - 误差：逐帧绝对位置误差（ATE），与 `sfc_evaluate` 同一套关联语义；RMSE/中位/p95/最大取自同一组数。
 - 累积里程：估计与真值各自累加相邻采样点距离，比值 >1 说明轨迹被高频抖动拉长。
-- 分段耗时：从运行日志 `System: 分段耗时合计` 块手工取数，改渲染脚本里的 `$stages` 数组即可更新。
+- 分段耗时：`render_result.ps1 -Log <运行日志>` 直接解析日志里的 `System: <阶段> X s 占比 Y%` 块；不给 `-Log` 时退回 `probe633_final_b` 那一轮的数值，保证脚本离线可用。
