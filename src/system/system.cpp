@@ -72,6 +72,7 @@ System::Impl::Impl(io::Settings settingsIn, SystemDependencies dependencies)
       decider(configs.keyFrameDecision),
       localMapper(configs.localMapper),
       loopDetector(configs.loopDetector),
+      planeCache(makePlaneExtractorConfig(settings)),
       session(tracking::Tracker(configs.tracker, optimizer), configs.session) {
   // 后台局部 BA 只是把求解挪走，语义不变：装配与写回都还在主线程。
   if (configs.asyncLocalBaEnabled) {

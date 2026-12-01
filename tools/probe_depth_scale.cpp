@@ -61,6 +61,7 @@ struct Options {
   double planeMinRatio = 0.12;
   std::size_t planeMinInliers = 180;
   bool planeConfig = false;
+  bool segmentFirst = false;
   double minSpanMeters = 1.0;
   std::size_t minInliers = 20;
 };
@@ -76,6 +77,9 @@ std::optional<Options> parseOptions(int argc, char** argv) {
       options.stride = std::max(1, std::stoi(argv[++index]));
     } else if (argument == "--max-frames" && hasValue) {
       options.maxFrames = static_cast<std::size_t>(std::max(1, std::stoi(argv[++index])));
+    } else if (argument == "--segment") {
+      options.segmentFirst = true;
+      options.planeConfig = true;
     } else if (argument == "--min-span" && hasValue) {
       options.minSpanMeters = std::stod(argv[++index]);
     } else if (argument == "--min-inliers" && hasValue) {
@@ -106,7 +110,7 @@ std::optional<Options> parseOptions(int argc, char** argv) {
 void printUsage() {
   std::cout << "用法: sfc_probe_depth_scale <settings.yaml> --gt <groundtruth.txt>\n"
                "       [--stride N] [--max-frames N] [--out CSV]\n"
-               "       [--min-span M] [--min-inliers N] [--plane-ratio R]\n";
+               "       [--min-span M] [--min-inliers N] [--plane-ratio R] [--segment]\n";
 }
 
 /// 把一组 `describe()` 成员拼成一行（帧源与轨迹错误都用这个形状）。
@@ -188,6 +192,9 @@ std::vector<DepthScaleSample> collectSamples(const sfc_slam::io::Settings& setti
       planeConfig.distanceToleranceMeters = options.planeToleranceMeters;
       planeConfig.minInlierRatio = options.planeMinRatio;
       planeConfig.minInliers = options.planeMinInliers;
+    }
+    if (options.segmentFirst) {
+      planeConfig.segmentFirst = true;
     }
     const std::optional<sfc_slam::mapping::PlaneObservation> plane =
         extractDominantPlane(frame->depthMeters, camera, planeConfig);

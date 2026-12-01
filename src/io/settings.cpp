@@ -479,6 +479,8 @@ OptimizationSettings readOptimization(Reader& reader) {
       optimization.localBaGravityContextKeyFrames);
   checkIntAtLeast(reader, prefix + ".localBaGravityContextKeyFrames",
                   optimization.localBaGravityContextKeyFrames, 0);
+  optimization.gravityPlaneSegmentation = reader.optional<bool>(
+      section, prefix, "gravityPlaneSegmentation", optimization.gravityPlaneSegmentation);
   return optimization;
 }
 

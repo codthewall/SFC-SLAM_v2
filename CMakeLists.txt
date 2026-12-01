@@ -330,6 +330,7 @@ sfc_add_test(system
 sfc_add_test(mapping
   test/test_mapping_gravity.cpp
   test/test_mapping_plane_cache.cpp
+  test/test_mapping_plane_extractor.cpp
   test/test_mapping_depth_scale.cpp
   test/test_triangulation.cpp
   test/test_triangulation_rejection.cpp

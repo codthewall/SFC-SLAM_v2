@@ -229,6 +229,12 @@ ModuleConfigs makeModuleConfigs(const io::Settings& settings) {
   return configs;
 }
 
+mapping::PlaneExtractorConfig makePlaneExtractorConfig(const io::Settings& settings) {
+  mapping::PlaneExtractorConfig config;
+  config.segmentFirst = settings.optimization.gravityPlaneSegmentation;
+  return config;
+}
+
 spdlog::level::level_enum parseLogLevel(const std::string& text) {
   if (text == "trace") {
     return spdlog::level::trace;

@@ -23,7 +23,7 @@ std::optional<PlaneObservation> PlaneCache::lookup(const map::KeyFrame& frame) {
   // 会被算两次，结果相同，写回时后到的那份覆盖先到的，不影响正确性。
   std::optional<PlaneObservation> plane;
   if (!frame.depthMeters().empty() && frame.camera() != nullptr) {
-    plane = extractDominantPlane(frame.depthMeters(), *frame.camera());
+    plane = extractDominantPlane(frame.depthMeters(), *frame.camera(), mConfig);
   }
   {
     const std::lock_guard<std::mutex> lock(mMutex);

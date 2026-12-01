@@ -29,6 +29,7 @@
 #include "mapping/local_mapper.h"
 #include "mapping/global_ba.h"
 #include "mapping/loop_detector.h"
+#include "mapping/plane_extractor.h"
 #include "optimization/optimizer.h"
 #include "tracking/initializer.h"
 #include "tracking/keyframe_decision.h"
@@ -93,6 +94,17 @@ struct ModuleConfigs {
 
 /// 按配置投影出全部模块参数。
 [[nodiscard]] ModuleConfigs makeModuleConfigs(const io::Settings& settings);
+
+/**
+ * @brief 主导平面提取的参数（重力先验投票与平面缓存共用一套）。
+ *
+ * 单独取出来的原因：`PlaneCache` 在 `System::Impl` 里构造，拿不到 `ModuleConfigs`；
+ * 而缓存的结果强依赖提取参数，两处各配一份必然分叉。
+ *
+ * @param settings 已加载并校验过的配置。
+ * @return 只投影与平面提取相关的字段，其余取默认值。
+ */
+[[nodiscard]] mapping::PlaneExtractorConfig makePlaneExtractorConfig(const io::Settings& settings);
 
 /// 日志等级字符串 → spdlog 等级；无法识别时退回 info。
 [[nodiscard]] spdlog::level::level_enum parseLogLevel(const std::string& text);

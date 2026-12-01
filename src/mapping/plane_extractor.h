@@ -49,6 +49,29 @@ struct PlaneExtractorConfig {
   std::size_t minInliers = 180;
   /// 内点占有效采样点的比例下限。
   double minInlierRatio = 0.12;
+
+  /// 是否先按「深度连续」切成连通块、再在块内跑 RANSAC。
+  ///
+  /// 全图 RANSAC 不知道哪里是同一块物理平面：结构光深度图上散点也能凑出内点率 50% 的
+  /// 平面，fr2 实测法向逐帧随机（`§14.18.4`）。切块后每个候选都必须来自一块深度连续的
+  /// 表面，实测重力先验的可用帧从「107 张关键帧里 5 张」变成每个窗口都能装上。
+  ///
+  /// 默认**关闭**：开启后 fr2_desk 的 ATE 从 0.077940 变成 0.080026（+2.1 mm），RPE
+  /// 也从 0.002585 变成 0.002704（见 §14.19）。按 R-034，序列相关的精度开关默认取不
+  /// 回归的一侧，需要它的调用方显式打开。
+  bool segmentFirst = false;
+  /// 连通判据的绝对容差（米）：相邻采样格深度差超过它就不连。
+  double segmentToleranceMeters = 0.03;
+  /// 连通判据的相对容差（相对较近一侧的深度）：远处噪声更大，只给绝对容差会切碎。
+  double segmentRelativeTolerance = 0.02;
+  /// 一个连通块至少要有这么多采样格才作为候选（步长 4 时一帧约 19200 格）。
+  std::size_t minComponentCells = 100;
+  /// 块内「能被同一个平面解释」的比例下限：低于它说明这块本身不是平面（书架、椅子）。
+  double minComponentInlierRatio = 0.55;
+  /// 块内 RANSAC 的迭代次数（块小且干净，不需要很多）。
+  int componentRansacIterations = 64;
+  /// 切块失败（全被门挡掉）时是否回退到整幅图的 RANSAC。
+  bool fallbackToGlobal = true;
 };
 
 /// 一帧的平面观测。

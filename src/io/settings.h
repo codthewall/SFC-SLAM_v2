@@ -318,6 +318,14 @@ struct OptimizationSettings {
    * 方向估计，不装边、不进 BA；缓存保证同一帧只提取一次平面。
    */
   int localBaGravityContextKeyFrames = 0;
+  /**
+   * @brief 平面提取是否先按深度连通域切块、块内再 RANSAC。
+   *
+   * 不切块时 RANSAC 在整张深度图上找「近平面点最多」的一张，桌面边缘一旦落在
+   * 容差带里就会把法向拉歪；切块后每块必须自己足够平、够大才能出候选。fr2_desk
+   * 上（旧 RANSAC 精修 bug 已修，见 §14.19）关掉是 0.082558，打开是 0.080026。
+   */
+  bool gravityPlaneSegmentation = false;
 };
 
 /**

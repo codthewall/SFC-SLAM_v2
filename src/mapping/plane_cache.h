@@ -35,6 +35,9 @@ namespace sfc_slam::mapping {
  */
 class PlaneCache {
  public:
+  /// 构造时指定提取参数（缓存的结果强依赖于它，所以不允许事后修改）。
+  explicit PlaneCache(PlaneExtractorConfig config = {}) : mConfig(config) {}
+
   /// 查询（必要时计算）一帧的主导平面；该帧无可用平面时缓存「空」结果。
   [[nodiscard]] std::optional<PlaneObservation> lookup(const map::KeyFrame& frame);
 
@@ -45,6 +48,7 @@ class PlaneCache {
   void clear();
 
  private:
+  PlaneExtractorConfig mConfig;
   mutable std::mutex mMutex;
   std::unordered_map<std::uint64_t, std::optional<PlaneObservation>> mEntries;
 };

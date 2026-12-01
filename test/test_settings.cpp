@@ -298,6 +298,17 @@ TEST(Settings, LoadsOptionalLocalBaGravitySwitches) {  // 两个开关都是序�
   EXPECT_TRUE(settings.optimization.localBaPinOldestKeyFrame);
 }
 
+/// 平面提取是否先切连通域：fr2_desk 上关 0.082558、开 0.080026，必须能从配置改。
+TEST(Settings, LoadsOptionalPlaneSegmentation) {
+  const Settings defaults = loadOk(std::string(kValidConfig));
+  EXPECT_FALSE(defaults.optimization.gravityPlaneSegmentation);
+
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  gravityPlaneSegmentation: true\n  verbose: false");
+  const Settings settings = loadOk(injected);
+  EXPECT_TRUE(settings.optimization.gravityPlaneSegmentation);
+}
+
 /// 借历史关键帧投票能把窗口 3–9 个样本抬到能分出胜负的量级；0 表示不借。
 TEST(Settings, LoadsOptionalLocalBaGravityContextKeyFrames) {
   const Settings defaults = loadOk(std::string(kValidConfig));
@@ -335,7 +346,7 @@ TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {  // 仓库自带的两份�
   // 只在精修开启时为正（85.026 mm），所以两份取值必须同时锁在配置里。
   EXPECT_DOUBLE_EQ(fr2.optimization.depthOutlierMeters, 0.0);
   EXPECT_TRUE(fr2.optimization.gravityPriorEnabled);
-  EXPECT_DOUBLE_EQ(fr2.optimization.gravitySigmaDegrees, 1.0);
+  EXPECT_DOUBLE_EQ(fr2.optimization.gravitySigmaDegrees, 2.0);
   EXPECT_DOUBLE_EQ(fr2.optimization.gravityRefineDegrees, 2.0);
   // 局部 BA 侧的 gauge 取舍同样按序列：fr2 钉最老帧 + 挂重力边（0.0850 → 0.0803），
   // fr1 两样都关（只钉最老帧时 0.0617 → 0.0903，纯负）。
