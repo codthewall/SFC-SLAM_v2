@@ -1109,3 +1109,49 @@ fr1_desk2 `ctx1` / `ctx2` 均为 **0.061737 / 0.005735 / 0.591664°**（重力�
 3. 若要继续用「全局方向」这条线，必须先让**局部窗口里有足够的可用平面**（例如
    放宽 `minPlanePoints`、或允许用前后若干关键帧的深度做平面累加），否则参考方向
    永远只有 5 张帧支撑。
+
+## 14.14 第十轮：两个「样本预算」参数配置化（都证伪，但从此测得动）
+
+§14.13.7 第 1 条把下一步指向「覆盖率」：局部窗口里能给出可用平面的帧太少（107 张
+关键帧里 5 张）。覆盖率只受两个量支配——**每次 BA 抽多少帧**（`frameStride`）与
+**窗口里有多少帧**（`maxCovisibleKeyFrames`）——而这两个在本轮之前都是编译期常量，
+配置里写了也不生效（`st1` 那次 sed 注入的 `gravityFrameStride: 1` 被静默忽略，
+两次跑出来逐位相同，才发现没接线）。
+
+### 14.14.1 接线（R-034）
+
+- `Optimization.gravityFrameStride`（默认 2）：`settings.h/.cpp` 新增字段 +
+  `checkIntAtLeast(..., 1)`；`module_configs.cpp` 同时投影进 `components.localBa` 与
+  `components.globalBa`（`GlobalBaConfig` 新增同名字段，`global_ba.cpp` 填进
+  `GravityPriorBuildConfig::frameStride`）。两处必须同源，否则「配置写 1」只在一处
+  生效。
+- `LocalMapping.maxCovisibleKeyFrames`（默认 10）：此前是 `module_configs.cpp` 里的
+  `kDefaultMaxCovisibleKeyFrames`，被局部 BA / 局部建图 / 局部融合三处共用。改成配置
+  后三处仍取自同一字段——只有 BA 变大而建图不变，窗口里会出现「没人给它建点」的
+  关键帧。读进 `int` 校验后再转 `size_t`（直接读进无符号字段会把 `-1` 变成天文数字）。
+- 测试：`Settings.LoadsOptionalGravityFrameStride` / `RejectsNonPositiveGravityFrameStride` /
+  `LoadsOptionalCovisibleWindowSize` / `RejectsNonPositiveCovisibleWindowSize`、
+  `SystemModuleConfigs.GravityFrameStrideReachesBothStages` /
+  `CovisibleWindowSizeReachesAllThreeStages`。
+
+### 14.14.2 实测（fr2_desk，2241 对，Release）
+
+| 配置 | ATE | RPE 平移 | RPE 旋转 | wall |
+| --- | --- | --- | --- | --- |
+| 基线 `ctx2`（stride 2，窗口 10） | **0.077940** | 0.002585 | 0.321942 | 233 s |
+| `st2` stride 1 | 0.079572 | 0.002670 | 0.318828 | 246 s |
+| `w20` 窗口 20 | 0.083969 | 0.002601 | 0.326396 | 267 s |
+| `w6` 窗口 6 | 0.078488 | 0.002533 | 0.321454 | 210 s |
+
+三条都不是正收益：
+
+- **stride 1 反而差 1.6 mm**：样本翻倍后，聚类里「桌面 vs 墙面」两簇同时变大，胜负
+  更倾向于五五开；能过关的窗口数没变多，但每帧多算一次 RANSAC（wall +13 s）。
+- **窗口 20 差 6 mm**：窗口变大后单次 BA 的自由度更多、`pinOldestKeyFrame` 的老帧
+  距离当前更远，重力边只约束窗口起点，中间十几帧的倾斜反而没人管。
+- **窗口 6 差 0.5 mm 但快 23 s**：精度几乎不变、速度明显变好。若只追求吞吐，
+  6 是比 10 更好的默认值；精度口径下仍保持 10。
+
+结论：`fr2` 的 0.0779 m 不是「样本不够」造成的，继续在这个方向上投入没有回报。
+两个参数保持默认（stride 2、窗口 10），配置化保留——它们是序列相关量，且以后换数据集
+必须能调。

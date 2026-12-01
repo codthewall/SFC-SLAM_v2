@@ -243,8 +243,48 @@ TEST(Settings, RejectsNegativeGravityRefineGate) {
   EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
 }
 
-TEST(Settings, LoadsOptionalLocalBaGravitySwitches) {
-  // 两个开关都是序列相关的 gauge 选择，必须能从配置改；默认必须关。
+/// 抽帧步长决定局部窗口里能拿到几个平面样本，是「先验装不装得上」的直接原因。
+/// 窗口大小此前是编译期常量（10），改成配置后才能测得动它对漂移的影响。
+TEST(Settings, LoadsOptionalCovisibleWindowSize) {
+  const Settings defaults = loadOk(std::string(kValidConfig));
+  EXPECT_EQ(defaults.localMapping.maxCovisibleKeyFrames, 10U);
+
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  minObservations: 1",
+                                           "  minObservations: 1\n  maxCovisibleKeyFrames: 20");
+  const Settings settings = loadOk(injected);
+  EXPECT_EQ(settings.localMapping.maxCovisibleKeyFrames, 20U);
+}
+
+TEST(Settings, RejectsNonPositiveCovisibleWindowSize) {
+  // 读进 int 再转 size_t：不加校验的话 0 会让窗口只剩当前帧、-1 会变成天文数字。
+  const std::string zeroed = replaceOnce(std::string(kValidConfig), "  minObservations: 1",
+                                         "  minObservations: 1\n  maxCovisibleKeyFrames: 0");
+  const SettingsErrors errors = loadErr(zeroed);
+  const SettingsError* error = findError(errors, "LocalMapping.maxCovisibleKeyFrames");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
+TEST(Settings, LoadsOptionalGravityFrameStride) {
+  const Settings defaults = loadOk(std::string(kValidConfig));
+  EXPECT_EQ(defaults.optimization.gravityFrameStride, 2);
+
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  gravityFrameStride: 1\n  verbose: false");
+  const Settings settings = loadOk(injected);
+  EXPECT_EQ(settings.optimization.gravityFrameStride, 1);
+}
+
+TEST(Settings, RejectsNonPositiveGravityFrameStride) {
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  gravityFrameStride: 0\n  verbose: false");
+  const SettingsErrors errors = loadErr(injected);
+  const SettingsError* error = findError(errors, "Optimization.gravityFrameStride");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
+TEST(Settings, LoadsOptionalLocalBaGravitySwitches) {  // 两个开关都是序列相关的 gauge 选择，必须能从配置改；默认必须关。
   const Settings defaults = loadOk(std::string(kValidConfig));
   EXPECT_FALSE(defaults.optimization.localBaGravityPriorEnabled);
   EXPECT_FALSE(defaults.optimization.localBaPinOldestKeyFrame);

@@ -359,6 +359,11 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
       reader.require<bool>(section, prefix, "useMeasuredDepth", mapping.useMeasuredDepth);
   mapping.asyncLocalBa =
       reader.require<bool>(section, prefix, "asyncLocalBa", mapping.asyncLocalBa);
+  // 先落到 int 上校验再转 size_t：直接读进无符号字段会把 -1 变成天文数字。
+  const int covisibleKeyFrames = reader.optional<int>(
+      section, prefix, "maxCovisibleKeyFrames", static_cast<int>(mapping.maxCovisibleKeyFrames));
+  checkIntAtLeast(reader, prefix + ".maxCovisibleKeyFrames", covisibleKeyFrames, 1);
+  mapping.maxCovisibleKeyFrames = static_cast<std::size_t>(covisibleKeyFrames);
 
   checkDoubleAtLeast(reader, prefix + ".minParallaxDeg", mapping.minParallaxDeg, 0.0);
   checkDoubleAtLeast(reader, prefix + ".maxReprojectionError", mapping.maxReprojectionError, 1e-9);
@@ -454,6 +459,9 @@ OptimizationSettings readOptimization(Reader& reader) {
       section, prefix, "gravityRefineDegrees", optimization.gravityRefineDegrees);
   checkDoubleAtLeast(reader, prefix + ".gravityRefineDegrees",
                      optimization.gravityRefineDegrees, 0.0);
+  optimization.gravityFrameStride = reader.optional<int>(section, prefix, "gravityFrameStride",
+                                                        optimization.gravityFrameStride);
+  checkIntAtLeast(reader, prefix + ".gravityFrameStride", optimization.gravityFrameStride, 1);
   optimization.localBaGravityPriorEnabled = reader.optional<bool>(
       section, prefix, "localBaGravityPriorEnabled", optimization.localBaGravityPriorEnabled);
   optimization.localBaPinOldestKeyFrame = reader.optional<bool>(

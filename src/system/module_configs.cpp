@@ -19,8 +19,6 @@ namespace {
 
 /// 首帧初始化的最少地图点数（与 ORB 特征数、TUM 深度有效率相容）。
 constexpr std::size_t kDefaultMinMapPoints = 100;
-/// 局部优化与三角化共同使用的共视邻域上限。
-constexpr std::size_t kDefaultMaxCovisibleKeyFrames = 10;
 /// 连续多少帧失败判定丢失。
 constexpr int kDefaultLostAfterFailures = 3;
 /// 冗余关键帧判定里「该点被充分观测」的默认门槛。
@@ -131,7 +129,7 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
 
 /// 建图侧的配置（三角化、局部 BA、剔除）。
 void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
-  configs.localMapper.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
+  configs.localMapper.maxCovisibleKeyFrames = settings.localMapping.maxCovisibleKeyFrames;
   configs.localMapper.maxHammingDistance = settings.featureMatcher.maxHammingDistance;
   configs.localMapper.useMeasuredDepth = settings.localMapping.useMeasuredDepth;
   configs.localMapper.triangulation.minParallaxDegrees = settings.localMapping.minParallaxDeg;
@@ -146,16 +144,17 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
       std::max(settings.localMapping.minObservations, kMinimumCullingObservations));
   const std::size_t baMinObservations =
       static_cast<std::size_t>(std::max(settings.localMapping.minObservations, kMinimumBaObservations));
-  configs.localBa.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
+  configs.localBa.maxCovisibleKeyFrames = settings.localMapping.maxCovisibleKeyFrames;
   configs.localBa.minObservationsPerPoint = baMinObservations;
   // 局部 BA 的重力先验与全局 BA 共用 σ 与精修门：它们是同一条先验的同一套统计量，
   // 分开配只会让两处的「一致性」判据悄悄分叉。
   configs.localBa.gravityPriorEnabled = settings.optimization.localBaGravityPriorEnabled;
   configs.localBa.gravitySigmaDegrees = settings.optimization.gravitySigmaDegrees;
   configs.localBa.gravityRefineDegrees = settings.optimization.gravityRefineDegrees;
+  configs.localBa.gravityFrameStride = static_cast<std::size_t>(settings.optimization.gravityFrameStride);
   configs.localBa.pinOldestKeyFrame = settings.optimization.localBaPinOldestKeyFrame;
 
-  configs.localFuse.maxCovisibleKeyFrames = kDefaultMaxCovisibleKeyFrames;
+  configs.localFuse.maxCovisibleKeyFrames = settings.localMapping.maxCovisibleKeyFrames;
   configs.localFuse.searchRadiusPixels = kLocalFuseRadiusPixels;
   configs.localFuse.minDepthMeters = settings.camera.depthMin;
   configs.localFuse.maxDepthMismatchMeters = kLocalFuseDepthMismatchMeters;
@@ -195,6 +194,7 @@ void fillGlobalBaConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.globalBa.solver = makeOptimizerConfig(settings);
   configs.globalBa.gravityPriorEnabled = settings.optimization.gravityPriorEnabled;
   configs.globalBa.gravitySigmaDegrees = settings.optimization.gravitySigmaDegrees;
+  configs.globalBa.gravityFrameStride = static_cast<std::size_t>(settings.optimization.gravityFrameStride);
   configs.globalBa.gravityRefineDegrees = settings.optimization.gravityRefineDegrees;
   // 迭代次数取「配置值」与「离线下限」的较大者：优化段的 20 次是为逐帧实时性
   // 调的，全局一次跑完没必要跟着省。

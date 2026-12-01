@@ -75,8 +75,28 @@ TEST(SystemModuleConfigs, GravityRefineGateReachesGlobalBa) {
   EXPECT_DOUBLE_EQ(configs.globalBa.gravityRefineDegrees, 3.5);
 }
 
-TEST(SystemModuleConfigs, LocalBaGravitySwitchesReachLocalBa) {
-  // 局部 BA 的两个 gauge 开关只在 fr2 上为正收益（0.0850 → 0.0803），fr1 上钉最老帧
+/// 抽帧步长同时决定局部窗口与全局 BA 的样本数，两处必须同源，否则「配置写了 1」
+/// 只在一处生效、另一处仍在隔帧抽样。
+/// 窗口大小同时决定局部 BA、局部建图、局部融合三处的邻域，三处必须同源：
+/// 只有 BA 变大而建图不变，窗口里就会出现「没人给它建点」的关键帧。
+TEST(SystemModuleConfigs, CovisibleWindowSizeReachesAllThreeStages) {
+  io::Settings settings = pipelineSettings();
+  settings.localMapping.maxCovisibleKeyFrames = 20;
+  const ModuleConfigs configs = makeModuleConfigs(settings);
+  EXPECT_EQ(configs.localBa.maxCovisibleKeyFrames, 20U);
+  EXPECT_EQ(configs.localMapper.maxCovisibleKeyFrames, 20U);
+  EXPECT_EQ(configs.localFuse.maxCovisibleKeyFrames, 20U);
+}
+
+TEST(SystemModuleConfigs, GravityFrameStrideReachesBothStages) {
+  io::Settings settings = pipelineSettings();
+  settings.optimization.gravityFrameStride = 1;
+  const ModuleConfigs configs = makeModuleConfigs(settings);
+  EXPECT_EQ(configs.localBa.gravityFrameStride, 1U);
+  EXPECT_EQ(configs.globalBa.gravityFrameStride, 1U);
+}
+
+TEST(SystemModuleConfigs, LocalBaGravitySwitchesReachLocalBa) {  // 局部 BA 的两个 gauge 开关只在 fr2 上为正收益（0.0850 → 0.0803），fr1 上钉最老帧
   // 是纯负（0.0617 → 0.0903）。漏映射会让「配置里写了」变成静默默认值。
   io::Settings settings = pipelineSettings();
   settings.optimization.localBaGravityPriorEnabled = true;
