@@ -86,6 +86,11 @@ struct ModuleConfigs {
   /// 默认开。关掉它的唯一理由是「要复现未精化的旧轨迹」——例如对比同一份代码
   /// 在精化前后的 ATE，或者怀疑全局 BA 把某段改坏了要一次 A/B。
   bool globalBaEnabled = true;
+  /// 是否在每次插入关键帧后跑局部 BA（关掉即纯视觉里程计）。
+  ///
+  /// 消融开关，见 `OptimizationSettings::localBaEnabled`：分层误差账本靠它把后端
+  /// 逐层拔掉，量出每一层各自的贡献。生产配置必须保持 true。
+  bool localBaEnabled = true;
   /// 局部 BA 挪到后台线程（见 mapping/async_local_ba.h）。
   bool asyncLocalBaEnabled = true;
   /// 数据源参数。

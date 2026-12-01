@@ -126,6 +126,8 @@ struct TumRgbdSourceConfig {
   std::string associationsFile;
   /// 深度量化系数，TUM 为 5000。
   double depthScale = 5000.0;
+  /// 深度通道标定系数，乘在换算结果上（1.0 表示完全信任 `depthScale`）。
+  double depthScaleCorrection = 1.0;
   /// 深度有效下限（米）。
   double depthMin = 0.1;
   /// 深度有效上限（米）。

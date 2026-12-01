@@ -45,13 +45,20 @@ struct Frame {
  * 噪声、以及 depthMax 之外的远景）一律置 0，让下游只有「有效 / 无效」两种状态。
  *
  * @param rawDepth 原始深度图，允许为空（返回空矩阵）。
- * @param depthScale 量化系数，TUM 为 5000。
+ * @param depthScale 量化系数，TUM 为 5000（数据集规范里的常数）。
  * @param depthMin 有效下限（米）。
  * @param depthMax 有效上限（米）。
+ * @param scaleCorrection 深度通道的标定系数，乘在换算结果上（1.0 表示完全信任
+ *        `depthScale`）。它回答的是「这台相机实测的米制深度与真实米制差多少」，
+ *        与 `depthScale` 的语义必须分开：前者是数据集规范里的换算常数，后者是
+ *        对通道本身的标定。fr2_desk 上 0.9625 把 ATE 从 79.0 mm 压到 33.9 mm，
+ *        属于数据侧偏差（交接 §14.20），因此必须能逐序列配置而不是写死。
  * @return CV_32FC1 米制深度图；输入为空时返回空矩阵。
- * @throw std::invalid_argument depthScale 非正，或 depthMax <= depthMin。
+ * @throw std::invalid_argument depthScale 非正、scaleCorrection 非正，或
+ *        depthMax <= depthMin。
  */
 [[nodiscard]] cv::Mat convertDepthToMeters(const cv::Mat& rawDepth, double depthScale,
-                                           double depthMin, double depthMax);
+                                           double depthMin, double depthMax,
+                                           double scaleCorrection = 1.0);
 
 }  // namespace sfc_slam::io

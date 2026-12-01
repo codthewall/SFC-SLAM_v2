@@ -161,6 +161,8 @@ CameraSettings readCamera(Reader& reader) {
   intrinsics.p2 = reader.require<double>(section, prefix, "p2", 0.0);
   intrinsics.k3 = reader.require<double>(section, prefix, "k3", 0.0);
   camera.depthScale = reader.require<double>(section, prefix, "depthScale", 0.0);
+  camera.depthScaleCorrection =
+      reader.optional<double>(section, prefix, "depthScaleCorrection", 1.0);
   camera.depthMin = reader.require<double>(section, prefix, "depthMin", 0.0);
   camera.depthMax = reader.require<double>(section, prefix, "depthMax", 0.0);
   intrinsics.width = reader.require<int>(section, prefix, "width", 0);
@@ -170,6 +172,8 @@ CameraSettings readCamera(Reader& reader) {
   checkRange(reader, prefix + ".fx", intrinsics.fx, 0.0, 1e6, "，单位像素");
   checkRange(reader, prefix + ".fy", intrinsics.fy, 0.0, 1e6, "，单位像素");
   checkRange(reader, prefix + ".depthScale", camera.depthScale, 0.0, 1e9, "，必须为正");
+  checkRange(reader, prefix + ".depthScaleCorrection", camera.depthScaleCorrection, 0.0, 1e3,
+             "，必须为正");
   checkIntAtLeast(reader, prefix + ".width", intrinsics.width, 1);
   checkIntAtLeast(reader, prefix + ".height", intrinsics.height, 1);
   checkDoubleAtLeast(reader, prefix + ".fps", camera.fps, 1e-9);
@@ -481,6 +485,10 @@ OptimizationSettings readOptimization(Reader& reader) {
                   optimization.localBaGravityContextKeyFrames, 0);
   optimization.gravityPlaneSegmentation = reader.optional<bool>(
       section, prefix, "gravityPlaneSegmentation", optimization.gravityPlaneSegmentation);
+  optimization.localBaEnabled =
+      reader.optional<bool>(section, prefix, "localBaEnabled", optimization.localBaEnabled);
+  optimization.globalBaEnabled =
+      reader.optional<bool>(section, prefix, "globalBaEnabled", optimization.globalBaEnabled);
   return optimization;
 }
 

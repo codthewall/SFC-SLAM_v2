@@ -19,10 +19,14 @@ cv::Mat toFloatSingleChannel(const cv::Mat& source) {
 }  // namespace
 
 cv::Mat convertDepthToMeters(const cv::Mat& rawDepth, double depthScale, double depthMin,
-                             double depthMax) {
+                             double depthMax, double scaleCorrection) {
   if (!(depthScale > 0.0)) {
     throw std::invalid_argument("convertDepthToMeters: depthScale 必须为正，实际为 " +
                                 std::to_string(depthScale));
+  }
+  if (!(scaleCorrection > 0.0)) {
+    throw std::invalid_argument("convertDepthToMeters: scaleCorrection 必须为正，实际为 " +
+                                std::to_string(scaleCorrection));
   }
   if (!(depthMax > depthMin)) {
     throw std::invalid_argument("convertDepthToMeters: depthMax (" + std::to_string(depthMax) +
@@ -50,7 +54,7 @@ cv::Mat convertDepthToMeters(const cv::Mat& rawDepth, double depthScale, double 
   for (int row = 0; row < meters.rows; ++row) {
     float* line = meters.ptr<float>(row);
     for (int column = 0; column < meters.cols; ++column) {
-      const double value = static_cast<double>(line[column]) / scale;
+      const double value = static_cast<double>(line[column]) / scale * scaleCorrection;
       const bool valid = value >= depthMin && value <= depthMax;
       line[column] = valid ? static_cast<float>(value) : 0.0F;
     }

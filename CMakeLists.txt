@@ -260,6 +260,9 @@ target_link_libraries(sfc_tsdf_map PRIVATE sfc_io sfc_camera sfc_utils opencv_co
 add_executable(sfc_probe_depth_scale tools/probe_depth_scale.cpp)
 target_link_libraries(sfc_probe_depth_scale PRIVATE sfc_io sfc_camera sfc_mapping sfc_utils opencv_core spdlog::spdlog)
 
+add_executable(sfc_probe_depth_icp tools/probe_depth_icp.cpp)
+target_link_libraries(sfc_probe_depth_icp PRIVATE sfc_io sfc_camera sfc_mapping sfc_utils opencv_core spdlog::spdlog)
+
 # ---------------------------------------------------------------------------
 # 测试
 # ---------------------------------------------------------------------------

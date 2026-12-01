@@ -69,6 +69,19 @@ struct CameraSettings {
   camera::CameraIntrinsics intrinsics;
   /// 深度原始值到米制的换算系数（TUM 为 5000）。
   double depthScale = 0.0;
+  /**
+   * @brief 深度通道标定系数，乘在换算后的米制深度上（默认 1.0）。
+   *
+   * 与 `depthScale` 的语义必须分开：`depthScale` 是数据集规范里的换算常数，
+   * 这个系数回答的是「这台相机实测的米制深度与真实米制差多少」。它只在有外部
+   * 度量基准（MoCap、标定板）时才有意义，默认 1.0 表示不做二次修正。
+   *
+   * 依据（交接 §14.20）：fr2_desk 上把系数设成 0.9625（等价于把 depthScale 从
+   * 5000 抬到 5195）后 ATE 79.020 → 33.934 mm，且 RPE 同步下降——误差是整体尺度，
+   * 不是局部几何。fr1_desk2 的同类扫描（4830/5000/5100/5200 → 102.2/61.7/81.3/
+   * 83.8 mm）说明它**不是全局常数**，必须逐序列标定。
+   */
+  double depthScaleCorrection = 1.0;
   /// 深度有效下限（米）。
   double depthMin = 0.0;
   /// 深度有效上限（米）。
@@ -318,6 +331,22 @@ struct OptimizationSettings {
    * 方向估计，不装边、不进 BA；缓存保证同一帧只提取一次平面。
    */
   int localBaGravityContextKeyFrames = 0;
+  /**
+   * @brief 是否在每次插入关键帧后跑局部 BA（默认开）。
+   *
+   * 关掉等于「纯视觉里程计」：三角化照做、关键帧照插，但窗口内不做重优化，
+   * 后续帧直接吃上一帧的位姿。它只有一个用途——分层误差账本（交接 §14.20）：
+   * 只有把后端逐层拔掉，才能知道每一层各自贡献了多少精度，而不是凭「应该有用」
+   * 去猜。生产配置必须保持 true。
+   */
+  bool localBaEnabled = true;
+  /**
+   * @brief 是否在建图收尾时跑一次全局 BA（默认开）。
+   *
+   * 与 `localBaEnabled` 同属消融开关：全局 BA 是把各窗口之间的低频误差重新分配，
+   * 关掉它能直接量出「窗口间漂移」这一块的量级（交接 §14.20 的分层账本）。
+   */
+  bool globalBaEnabled = true;
   /**
    * @brief 平面提取是否先按深度连通域切块、块内再 RANSAC。
    *

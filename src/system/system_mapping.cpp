@@ -86,7 +86,7 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
     return localMapper.triangulateNewPoints(map, keyFrame);
   }();
 
-  if (!triangulated.created.empty()) {
+  if (configs.localBaEnabled && !triangulated.created.empty()) {
     if (asyncBa != nullptr) {
       // 先把上一轮算完的解写回，再装配这一轮的快照：否则快照会踩着未写回的地图，
       // 而 applyLocalBaSolution 会把它当「已过期」整份丢掉。

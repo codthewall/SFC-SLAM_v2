@@ -246,6 +246,11 @@ std::variant<std::unique_ptr<TumRgbdSource>, FrameSourceErrors> TumRgbdSource::o
     errors.push_back(FrameSourceError{"Camera.depthScale",
                                       "depthScale 必须为正，实际为 " + std::to_string(config.depthScale)});
   }
+  if (!(config.depthScaleCorrection > 0.0)) {
+    errors.push_back(FrameSourceError{
+        "Camera.depthScaleCorrection",
+        "depthScaleCorrection 必须为正，实际为 " + std::to_string(config.depthScaleCorrection)});
+  }
   if (!(config.depthMax > config.depthMin)) {
     errors.push_back(FrameSourceError{"Camera.depthMax",
                                       "depthMax (" + std::to_string(config.depthMax) +
@@ -318,7 +323,8 @@ std::optional<Frame> TumRgbdSource::next() {
     frame.timestamp = pair.first.timestamp;
     frame.color = std::move(color);
     frame.depthMeters =
-        convertDepthToMeters(rawDepth, mConfig.depthScale, mConfig.depthMin, mConfig.depthMax);
+        convertDepthToMeters(rawDepth, mConfig.depthScale, mConfig.depthMin, mConfig.depthMax,
+                                    mConfig.depthScaleCorrection);
 
     if (mConfig.throttle && mPreviousTimestamp > 0.0) {
       const double delta = frame.timestamp - mPreviousTimestamp;

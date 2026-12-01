@@ -116,6 +116,19 @@ TEST(SystemModuleConfigs, LocalBaGravityContextFramesReachLocalBa) {  // 借历�
   EXPECT_EQ(configs.localBa.gravityContextKeyFrames, 40u);
 }
 
+TEST(SystemModuleConfigs, PipelineSwitchesReachConfigs) {  // 消融开关漏映射会让「分层误差账本」
+  // 静默变成空操作——跑完两档却量不出任何差别，最容易被误读成「该层没有贡献」。
+  io::Settings settings = pipelineSettings();
+  EXPECT_TRUE(makeModuleConfigs(settings).localBaEnabled);
+  EXPECT_TRUE(makeModuleConfigs(settings).globalBaEnabled);
+
+  settings.optimization.localBaEnabled = false;
+  settings.optimization.globalBaEnabled = false;
+  const ModuleConfigs configs = makeModuleConfigs(settings);
+  EXPECT_FALSE(configs.localBaEnabled);
+  EXPECT_FALSE(configs.globalBaEnabled);
+}
+
 TEST(SystemModuleConfigs, CullingAllowsSingleObservationPoints) {
   const ModuleConfigs configs = configsWithMinObservations(1);
   EXPECT_EQ(configs.culling.minObservationsPerPoint, 1u) << "RGB-D 深度点只挂一个观测也是合法点";

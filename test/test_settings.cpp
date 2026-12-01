@@ -309,6 +309,42 @@ TEST(Settings, LoadsOptionalPlaneSegmentation) {
   EXPECT_TRUE(settings.optimization.gravityPlaneSegmentation);
 }
 
+/// 深度通道标定系数：默认 1.0（完全信任数据集的 depthScale），可逐序列覆盖。
+TEST(Settings, LoadsOptionalDepthScaleCorrection) {
+  const Settings defaults = loadOk(std::string(kValidConfig));
+  EXPECT_DOUBLE_EQ(defaults.camera.depthScaleCorrection, 1.0);
+
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "  depthScale: 5000.0",
+                  "  depthScale: 5000.0\n  depthScaleCorrection: 0.9625");
+  const Settings settings = loadOk(injected);
+  EXPECT_DOUBLE_EQ(settings.camera.depthScaleCorrection, 0.9625);
+}
+
+TEST(Settings, RejectsNonPositiveDepthScaleCorrection) {
+  const std::string text =
+      replaceOnce(std::string(kValidConfig), "  depthScale: 5000.0",
+                  "  depthScale: 5000.0\n  depthScaleCorrection: 0.0");
+  const SettingsErrors errors = loadErr(text);
+  const SettingsError* error = findError(errors, "Camera.depthScaleCorrection");
+  ASSERT_NE(error, nullptr);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
+/// 后端消融开关：关掉局部/全局 BA 才能量出「每一层各自贡献多少精度」。
+TEST(Settings, LoadsOptionalPipelineSwitches) {
+  const Settings defaults = loadOk(std::string(kValidConfig));
+  EXPECT_TRUE(defaults.optimization.localBaEnabled);
+  EXPECT_TRUE(defaults.optimization.globalBaEnabled);
+
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "  verbose: false",
+                  "  localBaEnabled: false\n  globalBaEnabled: false\n  verbose: false");
+  const Settings settings = loadOk(injected);
+  EXPECT_FALSE(settings.optimization.localBaEnabled);
+  EXPECT_FALSE(settings.optimization.globalBaEnabled);
+}
+
 /// 借历史关键帧投票能把窗口 3–9 个样本抬到能分出胜负的量级；0 表示不借。
 TEST(Settings, LoadsOptionalLocalBaGravityContextKeyFrames) {
   const Settings defaults = loadOk(std::string(kValidConfig));

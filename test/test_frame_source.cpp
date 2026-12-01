@@ -46,6 +46,26 @@ TEST(ConvertDepthToMeters, KeepsDifferentValuesPerPixel) {
   EXPECT_FLOAT_EQ(meters.at<float>(1, 1), 1.0F);
 }
 
+TEST(ConvertDepthToMeters, AppliesCalibrationCorrectionAfterScaling) {
+  // 标定系数乘在换算结果上：5000 量化单位 ÷ 5000 × 0.96 = 0.96 m。它必须作用在
+  // 「已经是米」的数上，而不是又去改 depthScale——两者语义不同（见 frame.h 注释）。
+  cv::Mat raw(1, 2, CV_16UC1);
+  raw.at<unsigned short>(0, 0) = 5000;  // 1.0 m
+  raw.at<unsigned short>(0, 1) = 2500;  // 0.5 m
+
+  const cv::Mat meters = convertDepthToMeters(raw, 5000.0, 0.1, 10.0, 0.96);
+  EXPECT_FLOAT_EQ(meters.at<float>(0, 0), 0.96F);
+  EXPECT_FLOAT_EQ(meters.at<float>(0, 1), 0.48F);
+}
+
+TEST(ConvertDepthToMeters, RejectsNonPositiveCorrection) {
+  cv::Mat raw(1, 1, CV_16UC1, cv::Scalar(5000));
+  EXPECT_THROW(static_cast<void>(convertDepthToMeters(raw, 5000.0, 0.1, 10.0, 0.0)),
+               std::invalid_argument);
+  EXPECT_THROW(static_cast<void>(convertDepthToMeters(raw, 5000.0, 0.1, 10.0, -1.0)),
+               std::invalid_argument);
+}
+
 TEST(ConvertDepthToMeters, ClipsValuesOutsideValidRangeToZero) {
   cv::Mat raw(1, 4, CV_16UC1);
   raw.at<unsigned short>(0, 0) = 0;      // 无深度

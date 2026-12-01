@@ -72,6 +72,7 @@ io::TumRgbdSourceConfig makeSourceConfig(const io::Settings& settings) {
   config.datasetPath = settings.dataSource.datasetPath;
   config.associationsFile = settings.dataSource.associationsFile;
   config.depthScale = settings.camera.depthScale;
+  config.depthScaleCorrection = settings.camera.depthScaleCorrection;
   config.depthMin = settings.camera.depthMin;
   config.depthMax = settings.camera.depthMax;
   config.throttle = settings.dataSource.throttle;
@@ -177,6 +178,8 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
 void fillLoopClosureConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   const io::LoopClosureSettings& loop = settings.loopClosure;
   configs.loopClosureEnabled = loop.enabled;
+  configs.globalBaEnabled = settings.optimization.globalBaEnabled;
+  configs.localBaEnabled = settings.optimization.localBaEnabled;
   configs.loopDetector.maxHammingDistance = loop.maxHammingDistance;
   configs.loopDetector.ratioTest = loop.ratioTest;
   configs.loopDetector.maxCandidateDistanceMeters = loop.candidateRadiusMeters;
