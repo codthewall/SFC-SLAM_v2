@@ -168,6 +168,11 @@ Optimization:
   # fr1_desk2 上只钉最老帧就是 0.0617 → 0.0903，故两个键在那份配置里保持关闭。
   localBaPinOldestKeyFrame: true
   localBaGravityPriorEnabled: true
+  # 分层误差账本用的消融开关（默认全开，生产的唯一正确值就是 true）。
+  # 复算瓶颈账本：localBaEnabled=false + globalBaEnabled=false → 纯 VO；
+  # 只留 localBa → 只开局部 BA；三个一起关掉闭环 → no_loop。见交接 §14.20。
+  localBaEnabled: true
+  globalBaEnabled: true
   verbose: false
 
 # ---------------------------------------------------------------------------

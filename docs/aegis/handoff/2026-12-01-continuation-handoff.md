@@ -62,8 +62,11 @@ bash build/probe633.sh    <名字> ["sed 表达式"]   # fr1 全量，约 49 s
 
 ```bash
 bash build/probe_fr2.sh lb_off "s/^  localBaEnabled: true/  localBaEnabled: false/"
-bash build/probe_fr2.sh sig2  "s/^  gravitySigmaDegrees: 2.0/  gravitySigmaDegrees: 2.0\n  localBaGravityPriorEnabled: true/"
+bash build/probe_fr2.sh vo_only "s/^  localBaEnabled: true/  localBaEnabled: false/;s/^  globalBaEnabled: true/  globalBaEnabled: false/"
+bash build/probe_fr2.sh sig3  "s/^  gravitySigmaDegrees: 2.0/  gravitySigmaDegrees: 3.0/"
 ```
+
+三个消融键（`localBaEnabled` / `globalBaEnabled` / `LoopClosure.enabled`）现在都**显式写在 yaml 里**，就是为了让上面这种一行 sed 可用；不要靠 `\n` 插键，容易插到错误的段落。
 
 **探针必须串行。** 并行跑会因 CPU 争用改变调度，同一配置能差出毫米级差异（实测过）；单跑是逐位确定的。
 
@@ -86,7 +89,22 @@ node build/analyze_y.js               <gt.txt> <est.txt>
 - ATE 用 **不含尺度**的 SE(3) Umeyama；`--similarity` 只是诊断，输出行标「不进验收」。
 - 关联窗口 `--max-diff 0.02`（20 ms），离群阈值 `--outlier 0.5` m。
 - **真值有空洞**：fr2 的 `groundtruth.txt` 在 30–40 s 段几乎全空，2940 帧里 696 帧（23.7%）在 20 ms 内找不到真值，最大间隔 11.99 s。ATE 只在 76% 的帧上计算。已用 `analyze_gap_error.js` 验证被排除段没有藏更大的漂移（每米 0.0433 vs 全局 0.0434）。
-- **平滑在评测前生效**：`src/system/system.cpp:203` 的 `smoothTrajectory`（`smoothPositionSigmaMeters: 0.02`）会改写写出的轨迹。当前误差已降到 32 mm，与 σ=0.02 m 同量级，**这是个必须复核的口径问题**（见任务 T2）。
+- **平滑在评测前生效**：`src/system/system.cpp:203` 的 `smoothTrajectory`（`smoothPositionSigmaMeters: 0.02`）会改写写出的轨迹。**已实测（本轮 T2）**，见 §2.1。
+
+### 2.1 平滑对指标的影响（T2 已完成）
+
+| 序列 | 平滑 | ATE | RPE 平移 | RPE 旋转 |
+| --- | --- | --- | --- | --- |
+| fr2_desk | 开（默认） | **0.032463** | 2.154 mm | 0.319716° |
+| fr2_desk | 关 | 0.032644 | **4.905 mm** | 0.319716° |
+| fr1_desk2 | 开（默认） | **0.061737** | 5.735 mm | 0.591664° |
+| fr1_desk2 | 关 | 0.062528 | **13.226 mm** | 0.591664° |
+
+结论：
+- **ATE 几乎不受影响**（fr2 −0.18 mm / −0.56%，fr1 −0.79 mm / −1.3%）⇒ ATE 作为验收指标是稳的。
+- **RPE 平移被平滑压低 2.3 倍**（fr2 4.905 → 2.154，fr1 13.226 → 5.735），旋转完全不受影响（平滑器只滤位置）。
+- 由此得到一个口径警报：老文档 §14.10.1 记的 fr1 `0.061737 / 0.005735` 是**平滑后**，而第四轮记的 `0.062528 / 0.013226` 是**未平滑**——两者不能直接对比（ATE 差 0.8 mm，RPE 差一倍）。RPE 只有在同一平滑设置下才可比。
+- 处置：保留 `smoothTrajectory` 作为输出滤波（默认开），但**凡是拿 RPE 当判据的实验，必须注明"平滑后"**；验收只看 ATE。
 
 ---
 
@@ -323,12 +341,10 @@ FrameSource.next()                    // io，原始 uint16 → 米（depthScale
 
 ## 9. 任务队列（带验收判据，按性价比排序）
 
-### T2 · 复核轨迹平滑（30 分钟，先做）
-`src/system/system.cpp:203` 在写轨迹前跑了 `smoothTrajectory`（σ 0.02 m）。当前 ATE 已到 32 mm，与 σ 同量级。
-- 做法：`bash build/probe_fr2.sh nosm "s/^  smoothTrajectory: true/  smoothTrajectory: false/"`。
-- 判据：ATE 变化 >5% ⇒ 平滑在替我们抹误差，必须在验收口径里写清楚（并在 §2 更新）；<2% ⇒ 记为无害。
+### ~~T2 · 复核轨迹平滑~~（已完成，见 §2.1）
+结论：ATE 稳（差 ≤1.3%）、RPE 平移被平滑压低 2.3 倍、旋转不受影响。拿 RPE 当判据时必须注明"平滑后"。
 
-### T1 · 前端残差归因（1 天）
+### T1 · 前端残差归因（1 天，下一个做）
 纯 VO（标定后）还有 44.670 mm，这是唯一没被量化的大块。
 - 做法：在 `local_mapper` / `tracker` 加诊断——按"点的观测数 / 深度 / 是否来自三角化 vs 实测深度 / 图像网格位置"分桶，统计每桶的重投影残差贡献与剔除率。用 `stage_timings` 的既有模式（`ScopedStageTimer`），不要在热路径里加字符串格式化。
 - 判据：能指出 3 个贡献最大的桶，并给出每个桶的"如果剔除会怎样"的离线估算。
