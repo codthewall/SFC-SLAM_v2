@@ -298,8 +298,27 @@ TEST(Settings, LoadsOptionalLocalBaGravitySwitches) {  // 两个开关都是序�
   EXPECT_TRUE(settings.optimization.localBaPinOldestKeyFrame);
 }
 
-TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {
-  // 仓库自带的两份序列配置代表了「同一份代码、两套取舍」：
+/// 借历史关键帧投票能把窗口 3–9 个样本抬到能分出胜负的量级；0 表示不借。
+TEST(Settings, LoadsOptionalLocalBaGravityContextKeyFrames) {
+  const Settings defaults = loadOk(std::string(kValidConfig));
+  EXPECT_EQ(defaults.optimization.localBaGravityContextKeyFrames, 0);
+
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  localBaGravityContextKeyFrames: 40\n  verbose: false");
+  const Settings settings = loadOk(injected);
+  EXPECT_EQ(settings.optimization.localBaGravityContextKeyFrames, 40);
+}
+
+TEST(Settings, RejectsNegativeLocalBaGravityContextKeyFrames) {
+  const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
+                                           "  localBaGravityContextKeyFrames: -1\n  verbose: false");
+  const SettingsErrors errors = loadErr(injected);
+  const SettingsError* error = findError(errors, "Optimization.localBaGravityContextKeyFrames");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
+TEST(Settings, SequenceConfigsOptIntoWhatHelpsThem) {  // 仓库自带的两份序列配置代表了「同一份代码、两套取舍」：
   // fr2_desk 打开深度硬门与重力先验（实测各 −1~6%），fr1_desk2 保持关闭。
   const auto loadPath = [](const std::string& path) {
     const SettingsResult result = loadSettings(path);

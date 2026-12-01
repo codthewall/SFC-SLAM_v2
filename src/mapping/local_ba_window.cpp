@@ -10,6 +10,7 @@
 
 #include "mapping/gravity_prior.h"
 #include "mapping/local_match.h"
+#include "mapping/plane_cache.h"
 
 namespace sfc_slam::mapping::local {
 namespace {
@@ -130,7 +131,8 @@ void appendObservations(const map::KeyFrame& frame, std::size_t frameIndex,
  * 一个常数残差。窗口里自由帧数不足或平面/一致性不合格时不装，局部 BA 的行为与
  * 没有这条先验时完全一致。
  */
-void attachGravity(const Window& window, const LocalBaConfig& config, BaInput& input) {
+void attachGravity(const Window& window, const LocalBaConfig& config, BaInput& input,
+                   PlaneCache* cache) {
   if (!config.gravityPriorEnabled) {
     return;
   }
@@ -139,8 +141,11 @@ void attachGravity(const Window& window, const LocalBaConfig& config, BaInput& i
   build.minFrames = config.gravityMinFrames;
   build.sigmaDegrees = config.gravitySigmaDegrees;
   build.refineDegrees = config.gravityRefineDegrees;
+  // 投票序列 = 窗口固定帧 + 借来的历史帧（都只投票、不装边）。
+  std::vector<map::KeyFrame*> context = window.fixedFrames;
+  context.insert(context.end(), window.contextFrames.begin(), window.contextFrames.end());
   const std::optional<GravityEstimate> estimate =
-      buildGravityPrior(window.freeFrames, window.fixedFrames, build);
+      buildGravityPrior(window.freeFrames, context, build, cache);
   if (!estimate.has_value()) {
     spdlog::debug("LocalBA: 自由帧不足或平面不可用，本次不装重力先验");
     return;
@@ -150,6 +155,40 @@ void attachGravity(const Window& window, const LocalBaConfig& config, BaInput& i
   spdlog::debug("LocalBA: 重力先验 ({:.3f}, {:.3f}, {:.3f})，一致性 {:.3f}，用了 {} 帧（剔除 {}）",
                 direction.x(), direction.y(), direction.z(), estimate->agreement,
                 estimate->usedFrames, estimate->droppedFrames);
+}
+
+/**
+ * @brief 借历史关键帧做重力方向投票（只投票，不进 BA）。
+ *
+ * 从最近的关键帧往回取，跳过已在窗口里的帧、坏帧和相机模型不同的帧。取最近的而不是
+ * 均匀抽样：地图越往前越可能建立在漂移累积的位姿上，用它投票会把漂移当成竖直参考。
+ */
+void collectContextFrames(map::Map& map, map::KeyFrame& keyFrame, const LocalBaConfig& config,
+                          Window& window) {
+  if (!config.gravityPriorEnabled || config.gravityContextKeyFrames == 0U) {
+    return;
+  }
+  std::set<std::uint64_t> excluded;
+  for (const map::KeyFrame* frame : window.freeFrames) {
+    excluded.insert(frame->id());
+  }
+  for (const map::KeyFrame* frame : window.fixedFrames) {
+    excluded.insert(frame->id());
+  }
+  const std::vector<const map::KeyFrame*> all = map.keyFrames();
+  for (auto entry = all.rbegin();
+       entry != all.rend() && window.contextFrames.size() < config.gravityContextKeyFrames;
+       ++entry) {
+    const map::KeyFrame* frame = *entry;
+    if (frame == nullptr || excluded.count(frame->id()) != 0U) {
+      continue;
+    }
+    map::KeyFrame* mutableFrame = map.keyFrame(frame->id());
+    if (mutableFrame == nullptr || !isUsable(*mutableFrame, keyFrame.camera())) {
+      continue;
+    }
+    window.contextFrames.push_back(mutableFrame);
+  }
 }
 
 }  // namespace
@@ -170,6 +209,7 @@ Window collectWindow(map::Map& map, map::KeyFrame& keyFrame, const LocalBaConfig
   }
   window.fixedFrames =
       collectFixedFrames(map, window, keyFrame.camera(), config.maxCovisibleKeyFrames);
+  collectContextFrames(map, keyFrame, config, window);
   return window;
 }
 
@@ -200,7 +240,7 @@ std::vector<map::MapPoint*> collectPoints(map::Map& map, const Window& window,
 }
 
 LocalBaSnapshot buildInput(const Window& window, const std::vector<map::MapPoint*>& points,
-                           const LocalBaConfig& config) {
+                           const LocalBaConfig& config, PlaneCache* cache) {
   BaInput input;
   // 钉住谁就是选 gauge 落在哪一帧：钉最新帧时整窗不动（gauge 约束最稳，但当前帧
   // 改不了）；钉最老帧时当前帧可以动，平移仍由最老帧锚住。没有固定帧时只能钉最新帧
@@ -228,7 +268,7 @@ LocalBaSnapshot buildInput(const Window& window, const std::vector<map::MapPoint
   for (std::size_t index = 0; index < input.mapFrames.size(); ++index) {
     appendObservations(*input.mapFrames[index].keyFrame, index, pointIndexById, input);
   }
-  attachGravity(window, config, input);
+  attachGravity(window, config, input, cache);
   return input;
 }
 

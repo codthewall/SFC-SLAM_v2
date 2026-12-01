@@ -141,11 +141,11 @@ std::string validateLocalBaConfig(const LocalBaConfig& config) {
 
 LocalBaOutcome adjustLocalMap(map::Map& map, map::KeyFrame& keyFrame,
                               const optimization::Optimizer& optimizer,
-                              const LocalBaConfig& config) {
+                              const LocalBaConfig& config, PlaneCache* cache) {
   // 同步路径 = 装配（主线程）→ 求解 → 写回（主线程），与异步路径共用同一套
   // 快照与写回代码，两条路的语义（尤其「过期就不写」）不会分叉。
   LocalBaSnapshotOutcome captured =
-      captureLocalBaSnapshot(map, keyFrame, config);
+      captureLocalBaSnapshot(map, keyFrame, config, cache);
   if (const auto* error = std::get_if<OptimizationError>(&captured); error != nullptr) {
     return *error;
   }
@@ -169,7 +169,7 @@ LocalBaOutcome adjustLocalMap(map::Map& map, map::KeyFrame& keyFrame,
 
 
 LocalBaSnapshotOutcome captureLocalBaSnapshot(map::Map& map, map::KeyFrame& keyFrame,
-                                             const LocalBaConfig& config) {
+                                             const LocalBaConfig& config, PlaneCache* cache) {
   const std::string invalid = validateLocalBaConfig(config);
   if (!invalid.empty()) {
     return makeError(OptimizationErrorCode::kInvalidConfig, "LocalBA: " + invalid);
@@ -186,7 +186,7 @@ LocalBaSnapshotOutcome captureLocalBaSnapshot(map::Map& map, map::KeyFrame& keyF
   std::size_t droppedUnderConstrained = 0;
   const std::vector<map::MapPoint*> points =
       collectPoints(map, window, config.minObservationsPerPoint, droppedUnderConstrained);
-  LocalBaSnapshot snapshot = buildInput(window, points, config);
+  LocalBaSnapshot snapshot = buildInput(window, points, config, cache);
   snapshot.camera = camera;
   snapshot.droppedUnderConstrainedPoints = droppedUnderConstrained;
   snapshot.posesAtCapture.reserve(snapshot.frames.size());

@@ -182,6 +182,7 @@ add_library(sfc_mapping
   src/mapping/async_local_ba.cpp
     src/mapping/local_ba.cpp
   src/mapping/local_ba_window.cpp
+  src/mapping/plane_cache.cpp
   src/mapping/local_culling.cpp
   src/mapping/local_fuse.cpp
   src/mapping/local_match.cpp
@@ -324,6 +325,7 @@ sfc_add_test(system
 #   local_mapper   → 主路径 / 失败分类 / 配置面
 sfc_add_test(mapping
   test/test_mapping_gravity.cpp
+  test/test_mapping_plane_cache.cpp
   test/test_triangulation.cpp
   test/test_triangulation_rejection.cpp
   test/test_local_mapper.cpp

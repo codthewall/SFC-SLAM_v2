@@ -27,6 +27,7 @@
 #include "map/map.h"
 #include "mapping/local_mapper.h"
 #include "mapping/loop_detector.h"
+#include "mapping/plane_cache.h"
 #include "mapping/async_local_ba.h"
 #include "optimization/optimizer.h"
 #include "system/module_configs.h"
@@ -68,6 +69,14 @@ struct System::Impl {
   std::unique_ptr<mapping::AsyncLocalBa> asyncBa;
   /// 闭环检测器：插帧时索引，建图收尾时检索。
   mapping::LoopDetector loopDetector;
+  /**
+   * @brief 关键帧主导平面量测的缓存（重力方向投票用）。
+   *
+   * 局部 BA 会借历史关键帧投票，同一帧在一次建图里会被查很多次；平面只依赖深度图，
+   * 与位姿无关，因此按帧缓存。它跨模块共享，必须活到建图结束（放在 Impl 上而不是
+   * 每帧现建）。深度图若被改写需调用 `clear()`——当前流程没有就地改写深度的路径。
+   */
+  mapping::PlaneCache planeCache;
   tracking::TrackingSession session;
   std::vector<TrajectoryEntry> trajectory;
   map::KeyFrame* currentKeyFrame = nullptr;

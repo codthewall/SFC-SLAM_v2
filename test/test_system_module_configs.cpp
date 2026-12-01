@@ -108,6 +108,14 @@ TEST(SystemModuleConfigs, LocalBaGravitySwitchesReachLocalBa) {  // 局部 BA �
   EXPECT_DOUBLE_EQ(configs.localBa.gravitySigmaDegrees, 1.0) << "σ 与全局 BA 共用同一组字段";
 }
 
+TEST(SystemModuleConfigs, LocalBaGravityContextFramesReachLocalBa) {  // 借历史帧投票是「覆盖率」旋钮：
+  // 局部窗口只有 3–9 个平面样本，不足以在桌面与墙面之间分出胜负。漏映射会让配置静默失效。
+  io::Settings settings = pipelineSettings();
+  settings.optimization.localBaGravityContextKeyFrames = 40;
+  const ModuleConfigs configs = makeModuleConfigs(settings);
+  EXPECT_EQ(configs.localBa.gravityContextKeyFrames, 40u);
+}
+
 TEST(SystemModuleConfigs, CullingAllowsSingleObservationPoints) {
   const ModuleConfigs configs = configsWithMinObservations(1);
   EXPECT_EQ(configs.culling.minObservationsPerPoint, 1u) << "RGB-D 深度点只挂一个观测也是合法点";

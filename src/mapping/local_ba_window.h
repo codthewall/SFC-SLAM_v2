@@ -7,12 +7,25 @@
 #include "mapping/local_ba.h"
 #include "optimization/optimizer.h"
 
-namespace sfc_slam::mapping::local {
+namespace sfc_slam::mapping {
 
-/// 局部窗口：自由帧（可动）+ 固定帧（只读观测）。
+class PlaneCache;
+
+namespace local {
+
+/// 局部窗口：自由帧（可动）+ 固定帧（只读观测）+ 只投票的上下文帧。
 struct Window {
-  std::vector<map::KeyFrame*> freeFrames;
-  std::vector<map::KeyFrame*> fixedFrames;
+  std::vector<map::KeyFrame*> freeFrames;   ///< 参与优化、位姿可改
+  std::vector<map::KeyFrame*> fixedFrames;  ///< 参与优化、位姿不动
+  /**
+   * @brief 只参与重力方向投票、不进 BA 的历史帧。
+   *
+   * 窗口里的平面样本只有三到九个（fr2_desk 实测每次局部 BA 抽到 3–9 帧），
+   * 这么点样本在「桌面 vs 墙面」之间分不出胜负：238 次局部 BA 里有 182 次卡在
+   * 「前两大簇势均力敌」。把地图里已有的关键帧借来投票（它们只影响方向，不装边、
+   * 不进 `frames`），样本量才够。
+   */
+  std::vector<map::KeyFrame*> contextFrames;
 };
 
 /// 组装一条优化错误（错误码 + 原样消息），供装配与写回两侧共用。
@@ -59,10 +72,14 @@ struct Window {
  * @param window 局部窗口。
  * @param points 参与优化的地图点。
  * @param config 参数。
+ * @param cache 平面量测缓存（可为空；只影响速度，不影响结果）。
  * @return 快照；`camera` 等字段仍需调用方补齐。
  */
 [[nodiscard]] LocalBaSnapshot buildInput(const Window& window,
                                          const std::vector<map::MapPoint*>& points,
-                                         const LocalBaConfig& config);
+                                         const LocalBaConfig& config, PlaneCache* cache = nullptr);
 
-}  // namespace sfc_slam::mapping::local
+
+}  // namespace local
+
+}  // namespace sfc_slam::mapping

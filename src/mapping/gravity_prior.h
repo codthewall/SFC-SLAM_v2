@@ -31,6 +31,8 @@
 
 namespace sfc_slam::mapping {
 
+class PlaneCache;
+
 /// 重力先验的构建参数。
 struct GravityPriorBuildConfig {
   /// 每隔多少个关键帧抽一帧做平面提取（太密没必要：相邻帧的法向几乎相同）。
@@ -85,11 +87,16 @@ struct GravityEstimate {
  *
  * @param frames 参与本次 BA 的关键帧，顺序即 `BaFrame` 的下标顺序（观测的 frameIndex
  *               指向这组）。
+ * 但要借的帧一多，每次 BA 都重跑一遍平面提取就不划算了（fr2_desk 上有 238 次局部
+ * BA）：平面量测只依赖深度图、与位姿无关，因此可以按帧缓存（见 `PlaneCache`）。
+ * 传进来的缓存只影响速度，不影响结果——同一份输入有没有缓存的估计必须逐位一致。
+ *
  * @param context 只参与方向投票的额外帧，位姿必须是世界系下的当前估计。
  * @param config 构建参数。
+ * @param cache 可选的平面量测缓存；为空时每帧现算。
  */
 [[nodiscard]] std::optional<GravityEstimate> buildGravityPrior(
     const std::vector<map::KeyFrame*>& frames, const std::vector<map::KeyFrame*>& context,
-    const GravityPriorBuildConfig& config = {});
+    const GravityPriorBuildConfig& config = {}, PlaneCache* cache = nullptr);
 
 }  // namespace sfc_slam::mapping

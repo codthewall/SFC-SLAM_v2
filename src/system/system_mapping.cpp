@@ -89,7 +89,7 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
       // 而 applyLocalBaSolution 会把它当「已过期」整份丢掉。
       asyncBa->applyReady();
       const mapping::LocalBaSnapshotOutcome captured =
-          mapping::captureLocalBaSnapshot(map, keyFrame, configs.localBa);
+          mapping::captureLocalBaSnapshot(map, keyFrame, configs.localBa, &planeCache);
       if (const auto* error = std::get_if<optimization::OptimizationError>(&captured)) {
         spdlog::warn("System: 关键帧 {} 的局部优化未提交（连续帧），保留三角化结果：{}",
                      keyFrame.id(), error->describe());
@@ -104,7 +104,7 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
     } else {
       const mapping::LocalBaOutcome adjusted = [&] {
         const ScopedStageTimer stage(timings.baMillis);
-        return mapping::adjustLocalMap(map, keyFrame, *optimizer, configs.localBa);
+        return mapping::adjustLocalMap(map, keyFrame, *optimizer, configs.localBa, &planeCache);
       }();
       if (const auto* error = std::get_if<optimization::OptimizationError>(&adjusted)) {
         spdlog::warn("System: 关键帧 {} 的局部优化失败，保留三角化结果：{}", keyFrame.id(),
@@ -225,7 +225,7 @@ void System::Impl::refineLoopWindows(map::KeyFrame& keyFrame, std::uint64_t cand
       continue;
     }
     const mapping::LocalBaOutcome refined =
-        mapping::adjustLocalMap(map, *target, *optimizer, configs.localBa);
+        mapping::adjustLocalMap(map, *target, *optimizer, configs.localBa, &planeCache);
     if (const auto* error = std::get_if<optimization::OptimizationError>(&refined)) {
       spdlog::warn("System: 闭环窗口 {} 的局部 BA 跳过：{}", target->id(), error->message);
       continue;

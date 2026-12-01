@@ -20,6 +20,8 @@ class Camera;
 
 namespace sfc_slam::mapping {
 
+class PlaneCache;
+
 /**
  * @brief 局部 BA 的参数。
  *
@@ -72,6 +74,18 @@ struct LocalBaConfig {
   std::size_t gravityFrameStride = 2;
   /// 至少要有这么多帧给出可用平面才装先验；不足时退回无先验的局部 BA。
   std::size_t gravityMinFrames = 5;
+  /**
+   * @brief 额外借多少张历史关键帧来投票（0 表示只用窗口内的帧）。
+   *
+   * 窗口里能拿到平面的帧只有三到九张（fr2_desk 实测），这么点样本在「桌面 vs 墙面」
+   * 之间分不出胜负：238 次局部 BA 里有 182 次卡在「前两大簇势均力敌」，装上先验的
+   * 只有 2 次。历史帧的位姿在本次求解里是固定的，给它们装边只会往 chi2 里加常数，
+   * 所以它们只投票、不进 `frames`；借来的帧越多，方向估计越稳，代价是每次 BA 多几次
+   * 平面查询（有 `PlaneCache` 兜着，同一帧只算一次）。
+   *
+   * 默认 0：借帧改变的是先验的来源，必须单独评估。
+   */
+  std::size_t gravityContextKeyFrames = 0;
 };
 
 /// 窗口里的一个关键帧：`fixed` 为真表示只提供观测、位姿不动。
@@ -126,12 +140,14 @@ using LocalBaOutcome = std::variant<LocalBaSummary, optimization::OptimizationEr
  * @param keyFrame 刚插入（或刚被判定需要优化）的关键帧，必须已属于 `map`。
  * @param optimizer 优化后端，通过抽象接口调用。
  * @param config 参数，非法时返回 `kInvalidConfig` 而不是抛异常。
+ * @param cache 平面量测缓存（可为空；只影响重力先验的构建速度，不影响结果）。
  * @return 统计或错误原因。
  */
 [[nodiscard]] LocalBaOutcome adjustLocalMap(map::Map& map,
                                             map::KeyFrame& keyFrame,
                                             const optimization::Optimizer& optimizer,
-                                            const LocalBaConfig& config = {});
+                                            const LocalBaConfig& config = {},
+                                            PlaneCache* cache = nullptr);
 
 /**
  * @brief 校验参数；合法返回空字符串。
@@ -177,11 +193,13 @@ using LocalBaSnapshotOutcome = std::variant<LocalBaSnapshot, optimization::Optim
  * @param map 地图；只读。
  * @param keyFrame 刚插入的关键帧，必须已属于 `map` 且带相机模型。
  * @param config 参数。
+ * @param cache 平面量测缓存（可为空）。
  * @return 快照，或装配失败的原因（配置非法、关键帧不属于地图、窗口内没有观测）。
  */
 [[nodiscard]] LocalBaSnapshotOutcome captureLocalBaSnapshot(map::Map& map,
                                                             map::KeyFrame& keyFrame,
-                                                            const LocalBaConfig& config = {});
+                                                            const LocalBaConfig& config = {},
+                                                            PlaneCache* cache = nullptr);
 
 /// 写回结果：被采纳时 `summary` 有效；过期项单独计数而不是整体放弃。
 struct LocalBaApplyReport {

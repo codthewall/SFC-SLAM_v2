@@ -153,6 +153,8 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.localBa.gravityRefineDegrees = settings.optimization.gravityRefineDegrees;
   configs.localBa.gravityFrameStride = static_cast<std::size_t>(settings.optimization.gravityFrameStride);
   configs.localBa.pinOldestKeyFrame = settings.optimization.localBaPinOldestKeyFrame;
+  configs.localBa.gravityContextKeyFrames =
+      static_cast<std::size_t>(settings.optimization.localBaGravityContextKeyFrames);
 
   configs.localFuse.maxCovisibleKeyFrames = settings.localMapping.maxCovisibleKeyFrames;
   configs.localFuse.searchRadiusPixels = kLocalFuseRadiusPixels;

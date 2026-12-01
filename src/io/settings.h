@@ -301,6 +301,14 @@ struct OptimizationSettings {
    * 才有机会让先验作用在真正要改的那一帧上——两者必须成对评估。
    */
   bool localBaPinOldestKeyFrame = false;
+  /**
+   * @brief 局部 BA 额外借多少张历史关键帧做重力方向投票（0 表示只用窗口内的帧）。
+   *
+   * 默认 0。窗口里能拿到平面的帧只有三到九张，样本量不足以在「桌面 vs 墙面」之间
+   * 分出胜负（fr2_desk 上 238 次局部 BA 有 182 次卡在两簇势均力敌）。借历史帧只影响
+   * 方向估计，不装边、不进 BA；缓存保证同一帧只提取一次平面。
+   */
+  int localBaGravityContextKeyFrames = 0;
 };
 
 /**

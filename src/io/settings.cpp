@@ -466,6 +466,11 @@ OptimizationSettings readOptimization(Reader& reader) {
       section, prefix, "localBaGravityPriorEnabled", optimization.localBaGravityPriorEnabled);
   optimization.localBaPinOldestKeyFrame = reader.optional<bool>(
       section, prefix, "localBaPinOldestKeyFrame", optimization.localBaPinOldestKeyFrame);
+  optimization.localBaGravityContextKeyFrames = reader.optional<int>(
+      section, prefix, "localBaGravityContextKeyFrames",
+      optimization.localBaGravityContextKeyFrames);
+  checkIntAtLeast(reader, prefix + ".localBaGravityContextKeyFrames",
+                  optimization.localBaGravityContextKeyFrames, 0);
   return optimization;
 }
 

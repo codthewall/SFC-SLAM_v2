@@ -5,11 +5,13 @@
 
 #include "mapping/gravity_prior.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
 #include <spdlog/spdlog.h>
 
+#include "mapping/plane_cache.h"
 #include "mapping/plane_extractor.h"
 
 namespace sfc_slam::mapping {
@@ -150,7 +152,8 @@ std::optional<std::vector<std::size_t>> selectByCluster(const std::vector<Sample
 
 std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame*>& frames,
                                                  const std::vector<map::KeyFrame*>& context,
-                                                 const GravityPriorBuildConfig& config) {
+                                                 const GravityPriorBuildConfig& config,
+                                                 PlaneCache* cache) {
   if (!(config.minAgreement > 0.0 && config.minAgreement <= 1.0)) {
     throw std::invalid_argument("重力先验的 minAgreement 必须落在 (0, 1]");
   }
@@ -191,7 +194,8 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
       continue;
     }
     const std::optional<PlaneObservation> plane =
-        extractDominantPlane(frame->depthMeters(), *frame->camera(), planeConfig);
+        cache != nullptr ? cache->lookup(*frame)
+                         : extractDominantPlane(frame->depthMeters(), *frame->camera(), planeConfig);
     if (!plane.has_value()) {
       continue;
     }
