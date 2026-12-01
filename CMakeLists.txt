@@ -183,6 +183,7 @@ add_library(sfc_mapping
     src/mapping/local_ba.cpp
   src/mapping/local_ba_window.cpp
   src/mapping/plane_cache.cpp
+  src/mapping/depth_scale.cpp
   src/mapping/local_culling.cpp
   src/mapping/local_fuse.cpp
   src/mapping/local_match.cpp
@@ -256,6 +257,9 @@ target_link_libraries(sfc_dense_map PRIVATE sfc_io sfc_camera sfc_utils opencv_c
 add_executable(sfc_tsdf_map tools/tsdf_map.cpp)
 target_link_libraries(sfc_tsdf_map PRIVATE sfc_io sfc_camera sfc_utils opencv_core spdlog::spdlog)
 
+add_executable(sfc_probe_depth_scale tools/probe_depth_scale.cpp)
+target_link_libraries(sfc_probe_depth_scale PRIVATE sfc_io sfc_camera sfc_mapping sfc_utils opencv_core spdlog::spdlog)
+
 # ---------------------------------------------------------------------------
 # 测试
 # ---------------------------------------------------------------------------
@@ -326,6 +330,7 @@ sfc_add_test(system
 sfc_add_test(mapping
   test/test_mapping_gravity.cpp
   test/test_mapping_plane_cache.cpp
+  test/test_mapping_depth_scale.cpp
   test/test_triangulation.cpp
   test/test_triangulation_rejection.cpp
   test/test_local_mapper.cpp
