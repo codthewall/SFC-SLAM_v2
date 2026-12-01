@@ -228,6 +228,15 @@ struct LoopClosureSettings {
   double minDriftMeters = 0.03;
   /// PnP 位姿与里程计位姿的最大允许平移差（米）；超过即判为误匹配。
   double maxDriftMeters = 0.8;
+  /// 是否在全部候选里挑内点最多的那条约束，而不是「第一个通过就返回」。
+  ///
+  /// fr2_desk 同一段回访有两种可接受解（KF6↔221 与 KF7↔218），ATE 相差 4.7 mm；
+  /// 「先通过的」取决于候选排序，不一定重叠最多。
+  bool selectBestCandidate = false;
+  /// 同一处回路要连续被认回几次才接受；1 表示不确认。
+  int confirmationAttempts = 1;
+  /// 两次确认之间允许的候选编号差（关键帧数）。
+  int confirmationGap = 15;
 };
 
 /**

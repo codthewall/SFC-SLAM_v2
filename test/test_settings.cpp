@@ -400,5 +400,33 @@ TEST(Settings, PartialLoopClosureSectionKeepsDefaultsForTheRest) {
   EXPECT_DOUBLE_EQ(settings.loopClosure.candidateRadiusMeters, 0.8) << "只写的字段之外的都取默认";
 }
 
+TEST(Settings, LoopClosureSelectionKnobsDefaultOff) {  // 两个新旋钮默认取历史行为：选第一个通过的、不确认。
+  const Settings settings = loadOk(kValidConfig);
+  EXPECT_FALSE(settings.loopClosure.selectBestCandidate);
+  EXPECT_EQ(settings.loopClosure.confirmationAttempts, 1);
+  EXPECT_EQ(settings.loopClosure.confirmationGap, 15);
+}
+
+TEST(Settings, LoadsLoopClosureSelectionKnobs) {
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "Output:",
+                  "LoopClosure:\n  enabled: true\n  selectBestCandidate: true\n"
+                  "  confirmationAttempts: 3\n  confirmationGap: 25\nOutput:");
+  const Settings settings = loadOk(injected);
+  EXPECT_TRUE(settings.loopClosure.selectBestCandidate);
+  EXPECT_EQ(settings.loopClosure.confirmationAttempts, 3);
+  EXPECT_EQ(settings.loopClosure.confirmationGap, 25);
+}
+
+TEST(Settings, RejectsNonPositiveConfirmationAttempts) {
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "Output:",
+                  "LoopClosure:\n  enabled: true\n  confirmationAttempts: 0\nOutput:");
+  const SettingsErrors errors = loadErr(injected);
+  const SettingsError* error = findError(errors, "LoopClosure.confirmationAttempts");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
 }  // namespace
 }  // namespace sfc_slam::io

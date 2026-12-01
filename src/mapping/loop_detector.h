@@ -108,6 +108,22 @@ struct LoopDetectorConfig {
   double minSharedRatio = 0.05;
   /// 外观候补还要过的距离硬门（米）：把「完全不同的房间」排除，但比纯距离判据宽得多。
   double retrievalMaxDistanceMeters = 4.0;
+
+  /// 是否在全部候选里挑内点最多的那条约束，而不是「第一个通过就返回」。
+  ///
+  /// fr2_desk 实测：同一段回访里候选按相似度排序，先通过的未必是重叠最多的那对
+  /// （KF6↔221 与 KF7↔218 相差 4.7 mm ATE）。开关打开后要把 `maxCandidates` 个候选
+  /// 都跑一遍 PnP，代价是几毫秒。
+  bool selectBestCandidate = false;
+
+  /// 同一处回路要连续被认回几次才接受；1 表示不确认（即历史行为）。
+  ///
+  /// 单帧的 PnP 解有偶然性：候选刚好在视野边缘时内点偏少，回写的约束就偏弱。
+  /// 要求连续几次都指到同一处，等于等到重叠最好的那一刻再动手。
+  std::size_t confirmationAttempts = 1;
+
+  /// 两次确认之间允许的候选编号差（关键帧数）；超过就当作「换了一处」重新计数。
+  std::uint64_t confirmationGap = 15;
 };
 
 /**
@@ -185,9 +201,22 @@ class LoopDetector {
   [[nodiscard]] std::optional<LoopConstraint> verifyCandidate(const map::KeyFrame& current,
                                                               const map::KeyFrame& candidate) const;
 
+  /**
+   * @brief 时间确认：同一处回路连续被认回 `confirmationAttempts` 次才放行。
+   * @param constraint 本次校验通过的约束。
+   * @return 达到确认次数返回 true；否则记下候选并返回 false。
+   *
+   * 计数状态挂在检测器上（`mutable`），与 `mSignatures` 一样属于「检测器的记忆」；
+   * `detect()` 仍可在单线程流水线里按 const 调用。
+   */
+  [[nodiscard]] bool confirmed(const LoopConstraint& constraint) const;
+
   LoopDetectorConfig mConfig;
   /// 关键帧编号 → 描述子签名；签名只依赖描述子，构造后不变，可安全缓存。
   mutable std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> mSignatures;
+  /// 时间确认的待定候选编号（0 表示没有待定）与已连认次数。
+  mutable std::uint64_t mPendingCandidate = 0;
+  mutable std::size_t mPendingCount = 0;
 };
 
 }  // namespace sfc_slam::mapping

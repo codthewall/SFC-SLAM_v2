@@ -390,19 +390,56 @@ std::optional<LoopConstraint> LoopDetector::detect(const map::Map& map,
                                    : "（首个相似度 " + std::to_string(candidates.front().similarity) +
                                          "，距离 " + std::to_string(candidates.front().distanceMeters) +
                                          " m）");
+  std::optional<LoopConstraint> best;
   for (const Candidate& entry : candidates) {
     const map::KeyFrame* candidate = map.keyFrame(entry.id);
     if (candidate == nullptr) {
       continue;
     }
     std::optional<LoopConstraint> constraint = verifyCandidate(current, *candidate);
-    if (constraint.has_value()) {
-      spdlog::info("LoopDetector: 关键帧 {} 认回 {}，PnP 内点 {}，漂移 {:.3f} m", constraint->currentId,
-                   constraint->candidateId, constraint->inliers, constraint->driftMeters);
-      return constraint;
+    if (!constraint.has_value()) {
+      continue;
+    }
+    if (!mConfig.selectBestCandidate) {
+      best = std::move(constraint);
+      break;
+    }
+    // 都通过了就要比分：内点多说明重叠足，同分时挑漂移小的（更可能是真回路）。
+    if (!best.has_value() || constraint->inliers > best->inliers ||
+        (constraint->inliers == best->inliers && constraint->driftMeters < best->driftMeters)) {
+      best = std::move(constraint);
     }
   }
-  return std::nullopt;
+  if (!best.has_value() || !confirmed(*best)) {
+    return std::nullopt;
+  }
+  spdlog::info("LoopDetector: 关键帧 {} 认回 {}，PnP 内点 {}，漂移 {:.3f} m", best->currentId,
+               best->candidateId, best->inliers, best->driftMeters);
+  return best;
+}
+
+bool LoopDetector::confirmed(const LoopConstraint& constraint) const {
+  if (mConfig.confirmationAttempts <= 1) {
+    return true;
+  }
+  const std::uint64_t pending = mPendingCandidate;
+  const std::uint64_t gap = constraint.candidateId > pending ? constraint.candidateId - pending
+                                                             : pending - constraint.candidateId;
+  if (mPendingCount == 0 || gap > mConfig.confirmationGap) {
+    mPendingCandidate = constraint.candidateId;
+    mPendingCount = 1;
+  } else {
+    mPendingCandidate = constraint.candidateId;
+    ++mPendingCount;
+  }
+  if (mPendingCount >= mConfig.confirmationAttempts) {
+    mPendingCandidate = 0;
+    mPendingCount = 0;
+    return true;
+  }
+  spdlog::debug("LoopDetector: 关键帧 {} 认回 {}，第 {} 次确认（需 {} 次）", constraint.currentId,
+                constraint.candidateId, mPendingCount, mConfig.confirmationAttempts);
+  return false;
 }
 
 }  // namespace sfc_slam::mapping

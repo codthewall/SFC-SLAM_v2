@@ -396,6 +396,12 @@ LoopClosureSettings readLoopClosure(Reader& reader) {
                                                 loop.minDriftMeters);
   loop.maxDriftMeters = reader.optional<double>(section, prefix, "maxDriftMeters",
                                                 loop.maxDriftMeters);
+  loop.selectBestCandidate = reader.optional<bool>(section, prefix, "selectBestCandidate",
+                                                   loop.selectBestCandidate);
+  loop.confirmationAttempts = reader.optional<int>(section, prefix, "confirmationAttempts",
+                                                   loop.confirmationAttempts);
+  loop.confirmationGap =
+      reader.optional<int>(section, prefix, "confirmationGap", loop.confirmationGap);
 
   checkDoubleAtLeast(reader, prefix + ".candidateRadiusMeters", loop.candidateRadiusMeters, 1e-3);
   checkIntAtLeast(reader, prefix + ".minKeyFrameGap", loop.minKeyFrameGap, 1);
@@ -405,6 +411,8 @@ LoopClosureSettings readLoopClosure(Reader& reader) {
   checkRange(reader, prefix + ".ratioTest", loop.ratioTest, 0.0, 1.0 + 1e-12, "");
   checkIntAtLeast(reader, prefix + ".maxHammingDistance", loop.maxHammingDistance, 0);
   checkDoubleAtLeast(reader, prefix + ".minDriftMeters", loop.minDriftMeters, 0.0);
+  checkIntAtLeast(reader, prefix + ".confirmationAttempts", loop.confirmationAttempts, 1);
+  checkIntAtLeast(reader, prefix + ".confirmationGap", loop.confirmationGap, 1);
   // 上限必须大于触发门槛，否则「漂移够大才修」与「漂移太大就判误匹配」互相矛盾。
   if (!(loop.maxDriftMeters > loop.minDriftMeters)) {
     reader.invalid(prefix + ".maxDriftMeters",

@@ -271,4 +271,37 @@ TEST(LoopDetector, AppearanceRejectsUnrelatedDescriptors) {
       << "外观候选把无关关键帧排到了候选队列前面";
 }
 
+/// 时间确认：第一次只记账不返回，第二次才放行。
+TEST(LoopDetector, ConfirmationNeedsRepeatedDetections) {
+  DetectorHarness harness;
+  mapping::LoopDetectorConfig config = testConfig();
+  config.confirmationAttempts = 2;
+  mapping::LoopDetector detector(config);
+
+  EXPECT_FALSE(detector.detect(harness.map, *harness.current).has_value())
+      << "只有一次认回就放行，等于没做确认";
+  const std::optional<mapping::LoopConstraint> second =
+      detector.detect(harness.map, *harness.current);
+  ASSERT_TRUE(second.has_value()) << "连续两次认回同一处，应当放行";
+  EXPECT_EQ(second->candidateId, harness.candidate->id());
+
+  // 放行之后计数归零：下一次又需要重新确认。
+  EXPECT_FALSE(detector.detect(harness.map, *harness.current).has_value())
+      << "放行后没有重置计数，等于确认一次就永久放行";
+}
+
+/// 选最强者：开关打开时也要认回同一条回路（单候选场景下与默认行为一致）。
+TEST(LoopDetector, BestCandidateSelectionKeepsTheConstraint) {
+  DetectorHarness harness;
+  mapping::LoopDetectorConfig config = testConfig();
+  config.selectBestCandidate = true;
+  mapping::LoopDetector detector(config);
+
+  const std::optional<mapping::LoopConstraint> constraint =
+      detector.detect(harness.map, *harness.current);
+  ASSERT_TRUE(constraint.has_value());
+  EXPECT_EQ(constraint->candidateId, harness.candidate->id());
+  EXPECT_GE(constraint->inliers, kPointCount - 4u);
+}
+
 }  // namespace sfc_slam::test

@@ -186,6 +186,9 @@ void fillLoopClosureConfigs(ModuleConfigs& configs, const io::Settings& settings
   configs.loopDetector.minInlierRatio = loop.minInlierRatio;
   configs.loopDetector.minCorrespondences = static_cast<std::size_t>(loop.minCorrespondences);
   configs.loopDetector.minKeyFrameGap = static_cast<std::uint64_t>(loop.minKeyFrameGap);
+  configs.loopDetector.selectBestCandidate = loop.selectBestCandidate;
+  configs.loopDetector.confirmationAttempts = static_cast<std::size_t>(loop.confirmationAttempts);
+  configs.loopDetector.confirmationGap = static_cast<std::uint64_t>(loop.confirmationGap);
   configs.poseGraph = makeOptimizerConfig(settings);
 }
 
