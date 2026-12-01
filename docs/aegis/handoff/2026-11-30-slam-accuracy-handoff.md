@@ -984,3 +984,128 @@ RPE 的走向（只挂先验最好 0.00240 / 0.306°）与 ATE 的走向相反�
    若后续要跨序列自动选择，需要一个可观测判据（例如窗口内共视比例），而不是按数据集名。
 3. 交接 §14.7 遗留的 `render_compare.ps1` 页脚写死 633、`scripts/bench.sh` 未覆盖 fr2
    仍待处理。
+
+## 14.13 第九轮：上下文帧投票、参考方向证伪、R-012 拆分
+
+### 14.13.1 起因：局部先验装了 0.9% 的窗口
+
+§14.12 上了「局部 BA 常驻重力先验 + 钉最老帧」（fr2 0.085026 → 0.080305），但那是
+**平均行为**，没人确认过先验在窗口里到底装上了几次。用 debug 级日志跑一次
+（`build/probe_fr2.sh dbg1 "s/logLevel: info/s/logLevel: debug/"`）数下来：
+
+- 局部 BA 共 **238** 次，装上先验 **2** 次，其余 236 次全部放弃
+  （debug 日志里的 `GravityPrior: …` 一行都没有，只有 `GlobalBA` 那条成功）
+- 放弃原因分布（改自 `refineMembers` 统计）：
+  - **182 次**「前两大簇 A vs B 势均力敌」——两个 20° 簇规模五五开
+  - **47 次**「最大一致簇只有 N 帧（下限 5）」
+  - **4 次**「只有 N 帧拿到可用平面」
+  - 剩下 3 次是抽样后样本不足
+
+也就是说：局部窗口只有十来个关键帧、`frameStride = 2` 抽样后剩 5–6 个样本，聚类
+根本分不出胜负。fr2 的 0.080305 里，重力先验的贡献几乎全部来自**全局 BA 那一次**，
+局部先验基本没参与——「常驻」这个设计在局部窗口上没落地。
+
+### 14.13.2 方案一：把窗口外的帧也拿来投票（有效，−2.4 mm）
+
+先修的是一次**估计质量**问题，而不是覆盖率问题：窗口只有 5–6 个样本，每次估出来
+的方向带 1–4° 的窗间抖动，而重力边恰好作用在这个自由度上。办法是让窗口外、位姿
+已经确定的关键帧也参与投票，但它们**只进方向估计、不装边**（固定帧装边只会往
+chi2 里加常数）。
+
+实现：
+
+- `src/mapping/gravity_prior.h`：新增三参重载
+  `buildGravityPrior(const std::vector<map::KeyFrame*>& frames, const std::vector<map::KeyFrame*>& context, const GravityPriorBuildConfig& config = {})`，
+  二参版本变成薄包装（`static const std::vector<map::KeyFrame*> kNoContext;`）
+- `src/mapping/gravity_prior.cpp`：`Sample` 加 `bool observable = true;`；内部引入
+  `struct Candidate { const map::KeyFrame* frame; std::size_t frameIndex; bool observable; }`，
+  先压 frames（`observable = true`、`frameIndex` = BA 下标）再压 context
+  （`observable = false`、`frameIndex = 0`，因为
+  `GravityPriorObservation::frameIndex` 指向 BA 的 frames）；装配 observations 时
+  `if (!sample.observable) { continue; }`
+- `src/mapping/local_ba_window.cpp::attachGravity`（当时还在 `local_ba.cpp` 里）：
+  `buildGravityPrior(window.freeFrames, window.fixedFrames, build)`
+
+实测（fr2_desk，2241 对）：
+
+| 配置 | ATE | RPE 平移 | RPE 旋转 |
+| --- | --- | --- | --- |
+| 第八轮 po2（`3d5614c`） | 0.080305 | 0.002558 | 0.318237 |
+| + 上下文帧投票 `ctx1` | **0.077940** | 0.002585 | 0.321942 |
+| 重复跑 `ctx1b` | 0.077940 | 0.002585 | 0.321942 |
+| + R-012 拆分后 `ctx2` | 0.077940 | 0.002585 | 0.321942 |
+
+fr1_desk2 `ctx1` / `ctx2` 均为 **0.061737 / 0.005735 / 0.591664°**（重力开关关闭，
+零影响）。`ctx1` 与 `ctx1b` 逐位一致，说明这 2.4 mm 不是噪声。
+
+### 14.13.3 方案二：全局方向 + 局部圆锥过滤（证伪，+6.4 mm）
+
+覆盖率问题还有个更直接的解法：既然局部窗口聚不出簇，那就别聚类——用全局 BA 或
+周期刷新估出世界系重力方向，局部窗口只做「25° 圆锥过滤 + 精修」。
+
+实现要点（已全部回退，见 14.13.4）：`GravityPriorBuildConfig::referenceDirection` /
+`referenceDegrees = 25.0`、`selectByReference()`、`System::Impl::gravityReference` +
+`refreshGravityReference()`（`kGravityReferenceMinKeyFrames = 15`、
+`kGravityReferenceRefreshKeyFrames = 30`）、`GlobalBaReport::gravityDirection`。
+
+实测：**ATE 0.084385** / RPE 0.002646 / 0.325125°，比 `ctx1` 差 6.4 mm，比第八轮的
+`po2` 也差。debug 级复跑 `ref2d` 给出原因：
+
+- `grep -c "LocalBA: 重力先验"` = **10**——238 个窗口只装上了 10 个（4.2%）
+- 10 条全部是「用了 5 帧」，即窗口里能给出可用平面的帧本来就只有 5 张
+- 刷新日志 `System: 重力参考方向 (-0.020, -0.895, -0.445)，一致性 1.000，用 5 帧（关键帧 107 张）`：
+  107 张关键帧里只有 5 张能提取出平面、且这 5 张属于同一簇
+
+结论：参考方向这条路在 11 帧窗口的样本预算下同样无效——**瓶颈是「窗口内有多少帧
+能给出可用平面」，不是「用什么办法选帧」**。而且圆锥过滤会把聚类阶段丢掉的那些帧
+重新放进来（它们因此获得了「装边」的资格），方向被拉歪，净负。
+
+### 14.13.4 回退与保留
+
+回退清单（`grep -r "referenceDirection\|referenceDegrees\|gravityReference\|gravityDirection" src test`
+已无命中）：
+
+- `src/mapping/gravity_prior.{h,cpp}`：`referenceDirection`、`referenceDegrees`、
+  `selectByReference()` 及其分支与符号对齐逻辑
+- `src/mapping/global_ba.{h,cpp}`：`GlobalBaReport::gravityDirection` 及赋值
+- `src/system/system_impl.h`：`gravityReference`、`gravityReferenceKeyFrames`、
+  `refreshGravityReference()`、`#include <optional>`
+- `src/system/system_mapping.cpp`：`#include "mapping/gravity_prior.h"`、
+  `kGravityReferenceMinKeyFrames` / `kGravityReferenceRefreshKeyFrames`、
+  `refreshGravityReference()` 定义与三处调用参数
+
+保留：14.13.2 的上下文帧投票（`ctx2` = 0.077940）。
+
+### 14.13.5 R-012 拆分
+
+`src/mapping/local_ba.cpp` 涨到 490 行（R-012 上限 400），按职责拆成：
+
+- `src/mapping/local_ba_window.h`（68 行）：`namespace sfc_slam::mapping::local` 下的
+  `struct Window`、`makeError`、`collectWindow`、`collectPoints`、`buildInput` 声明
+- `src/mapping/local_ba_window.cpp`（235 行）：`isUsable`、`usableNeighbours`、
+  `collectFixedFrames`、`tallyObservations`、`appendFrames`、`appendObservations`、
+  `attachGravity`（`mapping::detail::depthAtPixel` 需全限定）
+- `local_ba.cpp` 降到 274 行，用 `using local::buildInput; …` 接回；`CMakeLists.txt`
+  在 `src/mapping/local_ba.cpp` 之后加一行（保持 CRLF）
+
+拆分不改行为：`ctx2` 与 `ctx1` 逐位一致。
+
+### 14.13.6 验证
+
+- Debug `[cmake exit] 0`、`ctest --test-dir build/msvc` 9/9（50.14 s）
+- `GravityPrior.*` 9 例（`ReferenceDirection*` 两例已随回退删除）
+- Release `[cmake exit] 0`
+- fr2 `ctx2` = **0.077940** / 0.002585 / 0.321942（2241 对，wall 233 s）
+- fr1 `ctx2` = **0.061737** / 0.005735 / 0.591664°（624 对），与第四轮逐位一致
+
+### 14.13.7 下一步
+
+1. **先解决覆盖率，再谈局部先验**：`refineMembers` 的门是「帧数」而不是「平面的
+   可信度」。fr2 里有深度的关键帧只占少数（107 张里 5 张可提取主平面），真正的
+   瓶颈是 `extractDominantPlane` 的成功率。下一步应当解剖这 5/107 的差距——是
+   深度缺失、平面拟合内点不足、还是 `minPlanePoints` 过高——而不是继续调先验。
+2. **y 方向的 1.8 mm/帧低频振荡仍未解释**（§14.12.6 第 1 条）。`ctx` 的 −2.4 mm
+   来自方向估计更稳，但没有改变振荡形态；需要逐窗 RPE 分解定位误差在哪些帧段累积。
+3. 若要继续用「全局方向」这条线，必须先让**局部窗口里有足够的可用平面**（例如
+   放宽 `minPlanePoints`、或允许用前后若干关键帧的深度做平面累加），否则参考方向
+   永远只有 5 张帧支撑。

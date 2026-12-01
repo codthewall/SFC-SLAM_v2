@@ -20,6 +20,8 @@ struct Sample {
   std::size_t frameIndex = 0;
   Eigen::Vector3d normalCamera = Eigen::Vector3d::UnitY();
   Eigen::Vector3d normalWorld = Eigen::Vector3d::UnitY();
+  /// 是否允许给它装重力边：上下文帧只投票，不装边（它们的位姿是固定的）。
+  bool observable = true;
 };
 
 /// 一组法向的归一化平均；退化（相互抵消）时返回零向量。
@@ -94,58 +96,16 @@ std::vector<std::size_t> refineMembers(const std::vector<Sample>& samples,
   return kept.empty() ? members : kept;
 }
 
-}  // namespace
-
-std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame*>& frames,
-                                                 const GravityPriorBuildConfig& config) {
-  if (!(config.minAgreement > 0.0 && config.minAgreement <= 1.0)) {
-    throw std::invalid_argument("重力先验的 minAgreement 必须落在 (0, 1]");
-  }
-  if (!(config.sigmaDegrees > 0.0)) {
-    throw std::invalid_argument("重力先验的 σ 必须为正（度）");
-  }
-  if (config.refineDegrees < 0.0) {
-    throw std::invalid_argument("重力先验的精修门必须非负（度，0 表示不精修）");
-  }
-  if (frames.size() < config.minFrames || config.frameStride == 0U) {
-    return std::nullopt;
-  }
-
-  const PlaneExtractorConfig planeConfig;
-  std::vector<Sample> samples;
-  samples.reserve(config.maxFrames);
-  for (std::size_t index = 0; index < frames.size() && samples.size() < config.maxFrames;
-       index += config.frameStride) {
-    const map::KeyFrame* frame = frames[index];
-    if (frame == nullptr || frame->isBad() || frame->depthMeters().empty()) {
-      continue;
-    }
-    const std::optional<PlaneObservation> plane =
-        extractDominantPlane(frame->depthMeters(), *frame->camera(), planeConfig);
-    if (!plane.has_value()) {
-      continue;
-    }
-    Sample sample;
-    sample.frameIndex = index;
-    sample.normalCamera = plane->normalCamera;
-    sample.normalWorld = frame->pose().block<3, 3>(0, 0) * plane->normalCamera;
-    // 符号统一：与第一个有效样本同侧。
-    if (!samples.empty() && sample.normalWorld.dot(samples.front().normalWorld) < 0.0) {
-      sample.normalCamera = -sample.normalCamera;
-      sample.normalWorld = -sample.normalWorld;
-    }
-    samples.push_back(sample);
-  }
-
-  if (samples.size() < config.minFrames) {
-    spdlog::debug("GravityPrior: 只有 {} 帧拿到可用平面（下限 {}），不建先验", samples.size(),
-                  config.minFrames);
-    return std::nullopt;
-  }
-
-  // 同一场景里能看到桌面、地板、墙面，它们的法向在世界系里并不一致。直接求平均
-  // 会得到谁也不像的斜向量，所以先按方向聚类（点积 > 0.94 ≈ 20°），取成员最多的一簇。
-  // 桌面与地板都朝上，天然落在同一簇；墙面自成另一簇，成员少时被自然淘汰。
+/**
+ * @brief 无先验知识时的选帧：按 20° 聚类，取成员最多的一簇。
+ *
+ * 同一场景里能看到桌面、地板、墙面，它们的法向在世界系里并不一致，直接求平均会
+ * 得到谁也不像的斜向量。桌面与地板都朝上、天然落在同一簇，墙面自成另一簇。
+ * 两个簇势均力敌时无法判断哪一面才是竖直参考，只能放弃——局部窗口里这一条会
+ * 频繁命中（十来个帧里正好五五开），这也是局部 BA 很少装上先验的原因。
+ */
+std::optional<std::vector<std::size_t>> selectByCluster(const std::vector<Sample>& samples,
+                                                       std::size_t minFrames) {
   constexpr double kClusterDot = 0.94;
   std::vector<std::vector<std::size_t>> clusters;
   for (std::size_t index = 0; index < samples.size(); ++index) {
@@ -167,7 +127,6 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
       largest = &cluster;
     }
   }
-  // 两个簇势均力敌时无法判断哪一面才是竖直参考（桌面对墙、地板对天花板），放弃。
   std::size_t runnerUp = 0;
   for (const std::vector<std::size_t>& cluster : clusters) {
     if (&cluster != largest && cluster.size() > runnerUp) {
@@ -179,18 +138,96 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
                   runnerUp);
     return std::nullopt;
   }
-
-  if (largest->size() < config.minFrames) {
+  if (largest->size() < minFrames) {
     spdlog::debug("GravityPrior: 最大一致簇只有 {} 帧（下限 {}），不建先验", largest->size(),
+                  minFrames);
+    return std::nullopt;
+  }
+  return *largest;
+}
+
+}  // namespace
+
+std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame*>& frames,
+                                                 const std::vector<map::KeyFrame*>& context,
+                                                 const GravityPriorBuildConfig& config) {
+  if (!(config.minAgreement > 0.0 && config.minAgreement <= 1.0)) {
+    throw std::invalid_argument("重力先验的 minAgreement 必须落在 (0, 1]");
+  }
+  if (!(config.sigmaDegrees > 0.0)) {
+    throw std::invalid_argument("重力先验的 σ 必须为正（度）");
+  }
+  if (config.refineDegrees < 0.0) {
+    throw std::invalid_argument("重力先验的精修门必须非负（度，0 表示不精修）");
+  }
+  if (frames.size() < config.minFrames || config.frameStride == 0U) {
+    return std::nullopt;
+  }
+
+  // 投票序列 = 本次 BA 的关键帧（可装边）+ 上下文帧（只投票）。下标只在可装边的
+  // 帧上才有意义，因为 `GravityPriorObservation::frameIndex` 指向 BA 的 frames。
+  struct Candidate {
+    const map::KeyFrame* frame = nullptr;
+    std::size_t frameIndex = 0;
+    bool observable = true;
+  };
+  std::vector<Candidate> candidates;
+  candidates.reserve(frames.size() + context.size());
+  for (std::size_t index = 0; index < frames.size(); ++index) {
+    candidates.push_back({frames[index], index, true});
+  }
+  for (const map::KeyFrame* frame : context) {
+    candidates.push_back({frame, 0, false});
+  }
+
+  const PlaneExtractorConfig planeConfig;
+  std::vector<Sample> samples;
+  samples.reserve(config.maxFrames);
+  for (std::size_t index = 0; index < candidates.size() && samples.size() < config.maxFrames;
+       index += config.frameStride) {
+    const Candidate& candidate = candidates[index];
+    const map::KeyFrame* frame = candidate.frame;
+    if (frame == nullptr || frame->isBad() || frame->depthMeters().empty()) {
+      continue;
+    }
+    const std::optional<PlaneObservation> plane =
+        extractDominantPlane(frame->depthMeters(), *frame->camera(), planeConfig);
+    if (!plane.has_value()) {
+      continue;
+    }
+    Sample sample;
+    sample.frameIndex = candidate.frameIndex;
+    sample.observable = candidate.observable;
+    sample.normalCamera = plane->normalCamera;
+    sample.normalWorld = frame->pose().block<3, 3>(0, 0) * plane->normalCamera;
+    // 符号统一：与第一个有效样本同侧。
+    if (!samples.empty() && sample.normalWorld.dot(samples.front().normalWorld) < 0.0) {
+      sample.normalCamera = -sample.normalCamera;
+      sample.normalWorld = -sample.normalWorld;
+    }
+    samples.push_back(sample);
+  }
+
+  if (samples.size() < config.minFrames) {
+    spdlog::debug("GravityPrior: 只有 {} 帧拿到可用平面（下限 {}），不建先验", samples.size(),
                   config.minFrames);
     return std::nullopt;
   }
 
+  // 同一场景里能看到桌面、地板、墙面，它们的法向在世界系里并不一致，所以按方向
+  // 聚类取最大簇（见 selectByCluster）。
+  const std::optional<std::vector<std::size_t>> byCluster =
+      selectByCluster(samples, config.minFrames);
+  if (!byCluster.has_value()) {
+    return std::nullopt;
+  }
+  const std::vector<std::size_t>& pool = *byCluster;
+
   // 20° 的聚类门只保证「大致是同一块面」，混进簇里的偏斜法向会把平均方向拉歪。
   // 收紧 σ 之前先把它们剔掉，否则残差全由这几帧主导（见 GravityPriorBuildConfig
   // 里 refineDegrees 的注释）。
-  const std::size_t clusterSize = largest->size();
-  std::vector<std::size_t> members = refineMembers(samples, *largest, config.refineDegrees,
+  const std::size_t clusterSize = pool.size();
+  std::vector<std::size_t> members = refineMembers(samples, pool, config.refineDegrees,
                                                   config.refineIterations, config.minFrames);
 
   Eigen::Vector3d sum = Eigen::Vector3d::Zero();
@@ -218,6 +255,9 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
   estimate.prior.sigmaDegrees = config.sigmaDegrees;
   estimate.prior.observations.reserve(samples.size());
   for (const Sample& sample : samples) {
+    if (!sample.observable) {
+      continue;  // 上下文帧只影响方向，不装边：它的位姿在本次求解里是固定的。
+    }
     optimization::GravityPriorObservation observation;
     observation.frameIndex = sample.frameIndex;
     observation.normalCamera = sample.normalCamera;
@@ -230,6 +270,12 @@ std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame
                estimate.prior.worldDirection.z(), agreement, samples.size(),
                estimate.droppedFrames, config.refineDegrees);
   return estimate;
+}
+
+std::optional<GravityEstimate> buildGravityPrior(const std::vector<map::KeyFrame*>& frames,
+                                                 const GravityPriorBuildConfig& config) {
+  static const std::vector<map::KeyFrame*> kNoContext;
+  return buildGravityPrior(frames, kNoContext, config);
 }
 
 }  // namespace sfc_slam::mapping

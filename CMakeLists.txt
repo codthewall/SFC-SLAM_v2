@@ -181,6 +181,7 @@ add_library(sfc_mapping
   src/mapping/global_ba.cpp
   src/mapping/async_local_ba.cpp
     src/mapping/local_ba.cpp
+  src/mapping/local_ba_window.cpp
   src/mapping/local_culling.cpp
   src/mapping/local_fuse.cpp
   src/mapping/local_match.cpp

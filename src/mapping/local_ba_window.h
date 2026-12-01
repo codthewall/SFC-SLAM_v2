@@ -1,0 +1,68 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "mapping/local_ba.h"
+#include "optimization/optimizer.h"
+
+namespace sfc_slam::mapping::local {
+
+/// 局部窗口：自由帧（可动）+ 固定帧（只读观测）。
+struct Window {
+  std::vector<map::KeyFrame*> freeFrames;
+  std::vector<map::KeyFrame*> fixedFrames;
+};
+
+/// 组装一条优化错误（错误码 + 原样消息），供装配与写回两侧共用。
+[[nodiscard]] optimization::OptimizationError makeError(
+    optimization::OptimizationErrorCode code, std::string message);
+
+/**
+ * @brief 收集以 `keyFrame` 为中心的局部窗口。
+ *
+ * 自由帧是当前帧加它的共视邻居；固定帧是这些自由帧的共视邻居里不在自由帧中的那些。
+ * 固定帧不是可选项：窗口里若只有自由帧，整个窗口存在 6 自由度规范不变性，LM 会在
+ * 零空间里乱走。
+ *
+ * @param map 地图，只读（返回的是可写指针，供 BA 之后的写回使用）。
+ * @param keyFrame 刚插入的关键帧，必须已属于 `map`。
+ * @param config 参数（只用到 `maxCovisibleKeyFrames`）。
+ * @return 窗口；相机不一致或已被标坏的帧不会进窗口。
+ */
+[[nodiscard]] Window collectWindow(map::Map& map, map::KeyFrame& keyFrame,
+                                   const LocalBaConfig& config);
+
+/**
+ * @brief 选出参与优化的地图点。
+ *
+ * 少于 `minObservations` 次观测的点沿视线方向没有约束，交给求解器只会被自由位姿推到
+ * 任意深度。按编号升序输出，同一份地图两跑才可能逐位对上。
+ *
+ * @param map 地图，只读。
+ * @param window 局部窗口。
+ * @param minObservations 进入优化的最少观测次数。
+ * @param droppedUnderConstrained 输出：因观测不足被丢弃的点数。
+ * @return 地图点，按编号升序。
+ */
+[[nodiscard]] std::vector<map::MapPoint*> collectPoints(map::Map& map, const Window& window,
+                                                        std::size_t minObservations,
+                                                        std::size_t& droppedUnderConstrained);
+
+/**
+ * @brief 把窗口与点装配成一份快照（含可选的窗口内重力先验）。
+ *
+ * 钉住哪一帧就是选 gauge 落在哪一帧：`pinOldestKeyFrame` 时钉窗口里最老的自由帧
+ * （当前帧可以动），否则钉当前帧。没有固定帧时只能钉当前帧，否则整窗平移是零空间。
+ *
+ * @param window 局部窗口。
+ * @param points 参与优化的地图点。
+ * @param config 参数。
+ * @return 快照；`camera` 等字段仍需调用方补齐。
+ */
+[[nodiscard]] LocalBaSnapshot buildInput(const Window& window,
+                                         const std::vector<map::MapPoint*>& points,
+                                         const LocalBaConfig& config);
+
+}  // namespace sfc_slam::mapping::local

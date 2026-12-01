@@ -74,4 +74,22 @@ struct GravityEstimate {
 [[nodiscard]] std::optional<GravityEstimate> buildGravityPrior(
     const std::vector<map::KeyFrame*>& frames, const GravityPriorBuildConfig& config = {});
 
+/**
+ * @brief 同上，但允许额外的「只投票、不装边」的上下文帧。
+ *
+ * 局部 BA 的窗口只有十来个关键帧，逐窗估出来的方向会带 1–4° 的窗间抖动，而重力边
+ * 恰好作用在这个自由度上（fr2_desk 的 roll/pitch 误差就是 ±1° 量级的低频振荡）。
+ * 把窗口外、但已经有位姿的关键帧（固定帧 / 历史关键帧）也拿来投票，方向由更多帧
+ * 共同决定、窗间抖动变小；但这些帧的位姿在本次求解里是固定的，给它们装边只会往
+ * chi2 里加一个常数，所以它们**只进方向估计，不进 `observations`**。
+ *
+ * @param frames 参与本次 BA 的关键帧，顺序即 `BaFrame` 的下标顺序（观测的 frameIndex
+ *               指向这组）。
+ * @param context 只参与方向投票的额外帧，位姿必须是世界系下的当前估计。
+ * @param config 构建参数。
+ */
+[[nodiscard]] std::optional<GravityEstimate> buildGravityPrior(
+    const std::vector<map::KeyFrame*>& frames, const std::vector<map::KeyFrame*>& context,
+    const GravityPriorBuildConfig& config = {});
+
 }  // namespace sfc_slam::mapping
