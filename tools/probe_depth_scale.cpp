@@ -61,6 +61,8 @@ struct Options {
   double planeMinRatio = 0.12;
   std::size_t planeMinInliers = 180;
   bool planeConfig = false;
+  double minSpanMeters = 1.0;
+  std::size_t minInliers = 20;
 };
 
 std::optional<Options> parseOptions(int argc, char** argv) {
@@ -74,6 +76,10 @@ std::optional<Options> parseOptions(int argc, char** argv) {
       options.stride = std::max(1, std::stoi(argv[++index]));
     } else if (argument == "--max-frames" && hasValue) {
       options.maxFrames = static_cast<std::size_t>(std::max(1, std::stoi(argv[++index])));
+    } else if (argument == "--min-span" && hasValue) {
+      options.minSpanMeters = std::stod(argv[++index]);
+    } else if (argument == "--min-inliers" && hasValue) {
+      options.minInliers = static_cast<std::size_t>(std::max(1, std::stoi(argv[++index])));
     } else if (argument == "--plane-tolerance" && hasValue) {
       options.planeToleranceMeters = std::stod(argv[++index]);
       options.planeConfig = true;
@@ -99,7 +105,8 @@ std::optional<Options> parseOptions(int argc, char** argv) {
 
 void printUsage() {
   std::cout << "用法: sfc_probe_depth_scale <settings.yaml> --gt <groundtruth.txt>\n"
-               "       [--stride N] [--max-frames N] [--out CSV]\n";
+               "       [--stride N] [--max-frames N] [--out CSV]\n"
+               "       [--min-span M] [--min-inliers N] [--plane-ratio R]\n";
 }
 
 /// 把一组 `describe()` 成员拼成一行（帧源与轨迹错误都用这个形状）。
@@ -250,7 +257,11 @@ int main(int argc, char** argv) {
     spdlog::error("样本只有 {} 条，分不出平面族", samples.size());
     return 1;
   }
-  const std::vector<DepthScaleFit> fits = sfc_slam::mapping::estimateDepthScale(samples);
+  sfc_slam::mapping::DepthScaleConfig scaleConfig;
+  scaleConfig.minSpanMeters = options.minSpanMeters;
+  scaleConfig.minInliers = options.minInliers;
+  const std::vector<DepthScaleFit> fits =
+      sfc_slam::mapping::estimateDepthScale(samples, scaleConfig);
   if (fits.empty()) {
     spdlog::error("没有哪个平面族够格估计尺度（观测 {} 条）", samples.size());
     return 1;
