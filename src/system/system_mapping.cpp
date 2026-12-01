@@ -66,6 +66,9 @@ bool System::Impl::insertKeyFrame(const io::Frame& frame, const features::Featur
   }
   currentKeyFrame = created;
   framesSinceLastKeyFrame = 0;
+  // 逐帧误差分析要靠这条日志把「哪些轨迹行是关键帧」对上；237 行 / 2940 帧，代价可忽略。
+  spdlog::info("System: 新增关键帧 {} @ {:.3f} 秒（地图共 {} 帧）", created->id(), frame.timestamp,
+               map.keyFrames().size());
   runLocalMapping(*created, previousReference);
   return true;
 }
