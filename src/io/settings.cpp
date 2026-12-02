@@ -275,6 +275,9 @@ TrackingSettings readTracking(Reader& reader) {
                                                       tracking.matchSearchRadius);
   tracking.matchRatioTest =
       reader.require<double>(section, prefix, "matchRatioTest", tracking.matchRatioTest);
+  // 历史 tie-break：后加的调参项，用可选读取；旧配置缺这一项时取默认 0（关闭）。
+  tracking.matchTieBreakMargin = reader.optional<int>(section, prefix, "matchTieBreakMargin",
+                                                      tracking.matchTieBreakMargin);
   tracking.minFramesBetweenKeyFrames = reader.require<int>(
       section, prefix, "minFramesBetweenKeyFrames", tracking.minFramesBetweenKeyFrames);
   tracking.maxFramesBetweenKeyFrames = reader.require<int>(
@@ -338,7 +341,7 @@ TrackingSettings readTracking(Reader& reader) {
                                "（0 表示关闭比值检验）",
                                tracking.matchRatioTest));
   }
-  checkIntAtLeast(reader, prefix + ".minFramesBetweenKeyFrames", tracking.minFramesBetweenKeyFrames, 0);
+  checkIntAtLeast(reader, prefix + ".matchTieBreakMargin", tracking.matchTieBreakMargin, 0);
   // 强制上限必须不小于最小间隔：小于时 c1a 永远达不到，配置自相矛盾。
   if (tracking.maxFramesBetweenKeyFrames < tracking.minFramesBetweenKeyFrames) {
     reader.invalid(prefix + ".maxFramesBetweenKeyFrames",

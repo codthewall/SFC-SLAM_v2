@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -26,6 +27,8 @@ struct Proposal {
   std::size_t candidateIndex = 0;
   std::size_t featureIndex = 0;
   int distance = 0;
+  /// 候选地图点编号，只用于「上一帧也配到这个点」的 tie-break。
+  std::uint64_t pointId = 0;
 };
 
 /// 拼一份匹配上下文（细匹配用；粗匹配在此基础上放大半径、加层门）。
@@ -97,7 +100,50 @@ void collectProposals(const TrackerConfig& config,
       ++result.rejectedByRatio;
       continue;
     }
-    proposals.push_back(Proposal{candidateIndex, match->index, match->bestDistance});
+    proposals.push_back(
+        Proposal{candidateIndex, match->index, match->bestDistance, candidate.point->id()});
+  }
+}
+
+/// 该地图点是否在「上一帧配到的点」集合里（集合必须升序）。
+[[nodiscard]] bool isHistorical(const std::vector<std::uint64_t>& history, std::uint64_t pointId) {
+  return std::binary_search(history.begin(), history.end(), pointId);
+}
+
+/**
+ * @brief 按距离升序排好后，把「距离相近」的一段重排成「历史点优先」。
+ *
+ * 分段规则：以当前段首条的距离为基准，后面凡是距离差不超过 `margin` 的都归入
+ * 同一段。段内用 `stable_partition` 把历史点提到前面——段内其余顺序不变，仍按
+ * 距离升序。这样做的效果是：**只在有歧义时**（两条候选几乎同样像）让位给历史，
+ * 距离差距超过带宽时一切照旧。
+ *
+ * @param proposals 已按距离升序排好的候选（就地重排）。
+ * @param margin 距离带宽（Hamming）；0 或历史为空时函数直接返回，不做任何重排。
+ * @param history 上一帧配到的地图点编号，升序。
+ */
+void applyHistoryTieBreak(std::vector<Proposal>& proposals, std::uint32_t margin,
+                          const std::vector<std::uint64_t>* history) {
+  if (margin == 0 || history == nullptr || history->empty()) {
+    return;
+  }
+  const std::vector<std::uint64_t>& known = *history;
+  std::size_t begin = 0;
+  while (begin < proposals.size()) {
+    const int groupDistance = proposals[begin].distance;
+    std::size_t end = begin + 1;
+    while (end < proposals.size() &&
+           proposals[end].distance - groupDistance <= static_cast<int>(margin)) {
+      ++end;
+    }
+    if (end - begin > 1) {
+      std::stable_partition(proposals.begin() + static_cast<std::ptrdiff_t>(begin),
+                            proposals.begin() + static_cast<std::ptrdiff_t>(end),
+                            [&known](const Proposal& proposal) {
+                              return isHistorical(known, proposal.pointId);
+                            });
+    }
+    begin = end;
   }
 }
 
@@ -108,6 +154,9 @@ void assignProposals(const TrackerConfig& config, std::vector<Proposal> proposal
   std::stable_sort(proposals.begin(), proposals.end(), [](const Proposal& lhs, const Proposal& rhs) {
     return lhs.distance < rhs.distance;
   });
+  // 歧义的裁决顺序：先让「上一帧也配到」的点占位，再按距离。关掉（默认）时这一步
+  // 什么都不做，分配顺序与没有 tie-break 时逐位相同。
+  applyHistoryTieBreak(proposals, config.matchTieBreakMargin, input.previousMatchedPointIds);
   std::vector<unsigned char> used(input.features.keyPoints.size(), 0);
   // 深度门要用「相机系下的预测深度」，也就是把世界点乘上 T_camera_world，
   // 取结果的 z 分量。初值位姿只算一次逆，别在循环里反复 invert。
@@ -140,6 +189,7 @@ void assignProposals(const TrackerConfig& config, std::vector<Proposal> proposal
       }
     }
     TrackedCorrespondence correspondence;
+    correspondence.pointId = candidates[proposal.candidateIndex].point->id();
     correspondence.pointWorld = pointWorld;
     correspondence.featureIndex = proposal.featureIndex;
     correspondence.pixel = pixel;
@@ -167,6 +217,20 @@ MatchingResult collectCorrespondences(const TrackerConfig& config, const TrackIn
   collectProposals(config, candidates, pyramid, reference, camera, initialPose, result, proposals);
   assignProposals(config, std::move(proposals), candidates, input, initialPose, result);
   return result;
+}
+
+std::vector<std::uint64_t> matchedPointIds(
+    const std::vector<TrackedCorrespondence>& correspondences) {
+  std::vector<std::uint64_t> ids;
+  ids.reserve(correspondences.size());
+  for (const TrackedCorrespondence& correspondence : correspondences) {
+    ids.push_back(correspondence.pointId);
+  }
+  // 升序去重：同一个地图点可能被两个特征各自配上（不同候选帧观测），历史集合
+  // 只需要「这个点出现过」，重复项没有意义，而升序是查表的硬要求。
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  return ids;
 }
 
 double medianParallaxDegrees(const std::vector<TrackedCorrespondence>& correspondences,

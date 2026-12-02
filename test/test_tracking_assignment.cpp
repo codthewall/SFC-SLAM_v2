@@ -7,7 +7,9 @@
  * （R-002 的子主题拆分）。
  */
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -247,17 +249,140 @@ void appendAmbiguousFeature(AssignmentScene& scene, const Eigen::Vector3d& world
   scene.current.descriptors = descriptors;
 }
 
-tracking::TrackOutcome runTrack(const AssignmentScene& scene, double ratioTest) {
+tracking::TrackOutcome runTrack(const AssignmentScene& scene, double ratioTest,
+                                std::uint32_t tieBreakMargin = 0,
+                                const std::vector<std::uint64_t>* history = nullptr) {
   tracking::TrackerConfig config;
   config.minInliers = 1;
   config.refineWithBa = false;
   config.matchRatioTest = ratioTest;
+  config.matchTieBreakMargin = tieBreakMargin;
   const tracking::Tracker tracker(config);
   tracking::TrackInput input = makeTrackInput(scene.current, 2.0, utils::identityTransform(),
                                               scene.reference, scene.camera);
   input.map = &scene.map;
+  input.previousMatchedPointIds = history;
   return tracker.track(input);
 }
+
+/// 参考帧第 featureIndex 个特征上观测到的地图点（用来断言「配到的到底是哪一个」）。
+const map::MapPoint* pointAtFeature(const map::KeyFrame& reference, std::size_t featureIndex) {
+  for (const map::MapPoint* point : reference.observedMapPoints()) {
+    const std::optional<std::size_t> index = reference.featureIndexOf(point);
+    if (index.has_value() && *index == featureIndex) {
+      return point;
+    }
+  }
+  return nullptr;
+}
+
+/// 结果里的地图点编号是否含有 pointId。
+bool hasPointId(const std::vector<std::uint64_t>& ids, std::uint64_t pointId) {
+  return std::find(ids.begin(), ids.end(), pointId) != ids.end();
+}
+
+// ---------------------------------------------------------------------------
+// 历史 tie-break：距离只差几位时，谁先占特征
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief 造一个「两个候选抢同一个特征、距离只差 2 位」的场景。
+ *
+ * 12 个网格点之外再放一个**对手点**：它与 0 号点世界位置只差 1 cm、投影只差
+ * 1 像素，但参考帧给它的描述子比 0 号点多翻 2 位。于是两个候选都指向当前帧的
+ * 第 0 个特征——0 号点距离 0、对手点距离 2。
+ *
+ * 对手点自己的当前帧特征（下标 12）用了一个与 0 号点毫不相干的描述子，避免它
+ * 反过来抢自己；本组用例一律把比值检验关掉（0.0），要测的是分配，不是比价。
+ */
+struct RivalScene {
+  AssignmentScene scene;
+  const map::MapPoint* closePoint = nullptr;  ///< 0 号点：描述子距离 0。
+  const map::MapPoint* rivalPoint = nullptr;  ///< 对手点：描述子距离 2。
+};
+
+void buildRivalScene(RivalScene& rival) {
+  std::vector<Eigen::Vector3d> points = gridPoints(4, 3);
+  // 第 13 个点（下标 12）贴着 0 号点，投影只偏 1 像素。
+  points.push_back(points[0] + Eigen::Vector3d(0.0, 0.0, 0.01));
+  constexpr std::size_t kRivalIndex = 12;
+
+  buildScene(
+      rival.scene, points,
+      [](std::size_t index) {
+        return index == kRivalIndex ? flippedDescriptor(0, 2) : descriptorRow(index);
+      },
+      [](std::size_t index) {
+        return index == kRivalIndex ? descriptorRow(5) : descriptorRow(index);
+      });
+  rival.closePoint = pointAtFeature(*rival.scene.reference, 0);
+  rival.rivalPoint = pointAtFeature(*rival.scene.reference, kRivalIndex);
+}
+
+TEST(TrackingAssignment, 历史tie_break在距离只差几位时优先上一帧配到的点) {
+  RivalScene rival;
+  buildRivalScene(rival);
+  ASSERT_NE(rival.closePoint, nullptr);
+  ASSERT_NE(rival.rivalPoint, nullptr);
+  const std::vector<std::uint64_t> history{rival.rivalPoint->id()};
+
+  // 带宽 4 > 距离差 2：对手点虽然有 2 位的劣势，仍凭「上一帧也配到」先占特征。
+  const std::optional<tracking::TrackResult> result =
+      trackResultOf(runTrack(rival.scene, 0.0, /*tieBreakMargin=*/4, &history));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(hasPointId(result->matchedPointIds, rival.rivalPoint->id()));
+  EXPECT_FALSE(hasPointId(result->matchedPointIds, rival.closePoint->id()));
+  // 抢输的那个在分配阶段被丢弃，不是从结果里悄悄消失。
+  EXPECT_EQ(result->droppedConflict, 1u);
+  EXPECT_EQ(result->correspondenceCount, 12u);
+}
+
+TEST(TrackingAssignment, tie_break关闭时按描述子距离取更近的候选) {
+  RivalScene rival;
+  buildRivalScene(rival);
+  ASSERT_NE(rival.closePoint, nullptr);
+  ASSERT_NE(rival.rivalPoint, nullptr);
+  const std::vector<std::uint64_t> history{rival.rivalPoint->id()};
+
+  // 带宽 0（默认）：历史不参与裁决，距离 0 的 0 号点照旧先占。
+  const std::optional<tracking::TrackResult> result =
+      trackResultOf(runTrack(rival.scene, 0.0, /*tieBreakMargin=*/0, &history));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(hasPointId(result->matchedPointIds, rival.closePoint->id()));
+  EXPECT_FALSE(hasPointId(result->matchedPointIds, rival.rivalPoint->id()));
+  EXPECT_EQ(result->droppedConflict, 1u);
+}
+
+TEST(TrackingAssignment, tie_break带宽小于距离差时仍按距离裁决) {
+  RivalScene rival;
+  buildRivalScene(rival);
+  ASSERT_NE(rival.closePoint, nullptr);
+  ASSERT_NE(rival.rivalPoint, nullptr);
+  const std::vector<std::uint64_t> history{rival.rivalPoint->id()};
+
+  // 带宽 1 < 距离差 2：两条候选不在同一组，历史点不会跨组插队。
+  const std::optional<tracking::TrackResult> result =
+      trackResultOf(runTrack(rival.scene, 0.0, /*tieBreakMargin=*/1, &history));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(hasPointId(result->matchedPointIds, rival.closePoint->id()));
+  EXPECT_FALSE(hasPointId(result->matchedPointIds, rival.rivalPoint->id()));
+}
+
+TEST(TrackingAssignment, 匹配结果给出升序去重的地图点编号) {
+  const std::vector<Eigen::Vector3d> points = gridPoints(4, 3);
+  AssignmentScene scene;
+  buildScene(scene, points, [](std::size_t index) { return descriptorRow(index); },
+             [](std::size_t index) { return descriptorRow(index); });
+
+  const std::optional<tracking::TrackResult> result = trackResultOf(runTrack(scene, 0.75));
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->matchedPointIds.size(), points.size());
+  // 升序：下一帧要用 binary_search 查它，序乱了会静默查不到。
+  EXPECT_TRUE(std::is_sorted(result->matchedPointIds.begin(), result->matchedPointIds.end()));
+  EXPECT_EQ(std::adjacent_find(result->matchedPointIds.begin(), result->matchedPointIds.end()),
+            result->matchedPointIds.end());
+}
+
 
 TEST(TrackingAssignment, 描述子完全一致时每个点各自配上自己的特征) {
   const std::vector<Eigen::Vector3d> points = gridPoints(4, 3);

@@ -164,6 +164,7 @@ struct SolverResult {
       continue;
     }
     TrackedCorrespondence correspondence;
+    correspondence.pointId = table.points[static_cast<std::size_t>(best.trainIdx)]->id();
     correspondence.pointWorld = table.points[static_cast<std::size_t>(best.trainIdx)]->position();
     correspondence.featureIndex = queryIndex;
     correspondence.pixel = query.keyPoints[queryIndex].pixel;

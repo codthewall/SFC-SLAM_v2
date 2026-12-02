@@ -115,6 +115,11 @@ struct TrackingSettings {
   /// 重复纹理里两个候选的描述子距离常常只差几位，只取最近邻等于抛硬币；这类
   /// 错配的重投影误差往往仍在 4 像素内，RANSAC 筛不掉，会以内点身份把位姿拉偏。
   double matchRatioTest = 0.75;
+  /// 分配阶段的历史 tie-break 带宽（Hamming 距离）；0 表示关闭（行为与旧版一致）。
+  ///
+  /// 两条候选只差几位时，按「上一帧也配到这个地图点」优先占位——把歧义的裁决
+  /// 从浮点排序顺序换成时间一致性。见 `TrackerConfig::matchTieBreakMargin`。
+  int matchTieBreakMargin = 0;
   /// 插入关键帧的最小间隔帧数。
   int minFramesBetweenKeyFrames = 20;
   /// 强制插入关键帧的最大间隔帧数：跟踪再健康，隔这么久也要插一个。

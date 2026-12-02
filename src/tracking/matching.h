@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "camera/camera.h"
@@ -69,5 +70,17 @@ struct MatchingResult {
  */
 [[nodiscard]] double medianParallaxDegrees(const std::vector<TrackedCorrespondence>& correspondences,
                                            const utils::Mat4& referencePose, const utils::Mat4& pose);
+
+/**
+ * @brief 把对应里的地图点编号抽成升序去重的快照，供下一帧的 tie-break 历史使用。
+ *
+ * 快照而不是引用：对应集在 PnP / BA 之后就地作废，而历史要活到下一帧；同时
+ * 「同一批次点被两个特征各配一次」在这里被压掉，历史集合只表达「出现过」。
+ *
+ * @param correspondences 本帧通过的对应。
+ * @return 升序的地图点编号。
+ */
+[[nodiscard]] std::vector<std::uint64_t> matchedPointIds(
+    const std::vector<TrackedCorrespondence>& correspondences);
 
 }  // namespace sfc_slam::tracking::detail

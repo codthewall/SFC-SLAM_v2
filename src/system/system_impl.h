@@ -144,6 +144,15 @@ struct System::Impl {
   std::size_t framesFailed = 0;
   /// 上一帧提取到的特征数：自适应提取用它判断纹理是否塌方（0 表示还没有上一帧）。
   std::size_t lastFeatureCount = 0;
+  /**
+   * @brief 上一帧成功配到的地图点编号（升序），喂给分配阶段的历史 tie-break。
+   *
+   * 跟踪器无内部可变状态（见 `tracking::Tracker` 类注释），跨帧记忆只能存在会话层；
+   * 每帧跟踪成功后用 `TrackResult::matchedPointIds` 覆盖。跟踪失败时**不清空**：
+   * 失败帧没有新历史，上一帧的历史对下一帧仍然成立，清空只会让 tie-break 在丢帧后
+   * 失效一帧。
+   */
+  std::vector<std::uint64_t> matchedPointIds;
   /// 分段耗时累加（P0-2 埋点），运行结束在 shutdown 里汇总输出一次。
   StageTimings timings;
 

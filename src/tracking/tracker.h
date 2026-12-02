@@ -110,6 +110,28 @@ struct TrackerConfig {
    */
   double matchRatioTest = 0.75;
   /**
+   * @brief 分配阶段的「历史 tie-break」带宽，单位是描述子 Hamming 距离；0 表示关闭。
+   *
+   * 阶段二目前按距离升序贪心占用特征。两个候选只差几位时（重复纹理里极常见），
+   * 谁先谁后由浮点排序的稳定性决定，而排序的稳定性只保证「距离相同」的情形——
+   * 差 1 位就是另一个顺序。于是同一个特征在相邻帧可能一会儿配给点 A、一会儿配给
+   * 点 B，位姿跟着抖，关键帧判定的输入也跟着抖。
+   *
+   * 打开后：距离相差不超过本值的候选被视为一组，组内**优先上一帧也配到的那个点**
+   * （`TrackInput::previousMatchedPointIds`），组内其余仍按距离升序。这是一条
+   * 「时间一致性」约束，不改任何单帧几何判据，只把歧义的裁决从「浮点顺序」换成
+   * 「上一帧的选择」。
+   *
+   * 默认 0 = 关闭：分配顺序与不启用时逐位相同（R-034）。
+   *
+   * ## 实测（fr2_desk 全量，2026-12-02，交接 §26）
+   * 三臂各 3 点邻域（depthScaleCorrection 0.9620/0.9625/0.9630，串行单次）：
+   * 关闭 40.858 ± 7.777 mm；margin 2 → 43.662 ± 9.259；margin 8 → 55.735 ± 11.854。
+   * 带宽越大越差，且分叉点落在**首个自适应关键帧**（KF2 早插一帧），不是毫米级的点
+   * 位置偏移。所以这个参数在本项目上只作为实验开关保留，不要写进配置默认值。
+   */
+  std::uint32_t matchTieBreakMargin = 0;
+  /**
    * 金字塔两阶段匹配开关（默认关闭）。
    *
    * 关掉时行为与单层搜索完全一致：只在 `searchRadiusPixels` 半径内、不分层找。
@@ -189,6 +211,11 @@ struct TrackerConfig {
 
 /// 一条被投影匹配上的对应：世界点 + 当前帧特征索引 + 当前帧像素。
 struct TrackedCorrespondence {
+  /// 该对应使用的**地图点编号**（`map::MapPoint::id()`，全局唯一）。
+  ///
+  /// 只用来跨帧认「上一帧也配到了同一个点」，不参与几何计算：`pointWorld` 是
+  /// 当前位置的快照，地图点被优化后两者会不一致。
+  std::uint64_t pointId = 0;
   Eigen::Vector3d pointWorld = Eigen::Vector3d::Zero();
   std::size_t featureIndex = 0;
   Eigen::Vector2d pixel = Eigen::Vector2d::Zero();
@@ -249,6 +276,17 @@ struct TrackInput {
    * 由 `matchLines` 按投影距离与方向配对后转成方向残差。
    */
   const std::vector<features::LineSegment>* currentSegments = nullptr;
+  /**
+   * @brief 上一帧成功配到的地图点编号（升序，借用；可为空指针）。
+   *
+   * 只给 `TrackerConfig::matchTieBreakMargin` 用：两条候选的描述子距离只差几位时，
+   * 优先选「上一帧也配到的那个点」。历史由调用方保存——跟踪器本身无内部可变状态
+   * （见 Tracker 类注释），跨帧记忆只能存在会话层。
+   *
+   * 空指针或空向量等价于「没有历史」，此时分配顺序与不启用 tie-break 逐位相同。
+   * 必须升序：内部用 `std::binary_search` 查询，序乱了不会报错，只会静默查不到。
+   */
+  const std::vector<std::uint64_t>* previousMatchedPointIds = nullptr;
 };
 
 /// 跟踪成功后的产物。
@@ -321,6 +359,13 @@ struct TrackResult {
   bool relocalized = false;
   /// 重定位认回的关键帧编号；`relocalized` 为假时恒为 0。
   std::uint64_t relocalizedKeyFrameId = 0;
+  /**
+   * @brief 本帧配到的地图点编号（升序去重），供下一帧的 tie-break 历史使用。
+   *
+   * 只包含进入求解的那批对应（`correspondences`），不含被深度门 / 比值检验拒绝的
+   * 候选。重定位得到的帧不填（整批几何都换了，旧历史不再可比）。
+   */
+  std::vector<std::uint64_t> matchedPointIds;
 };
 
 using TrackOutcome = std::variant<TrackResult, TrackingError>;

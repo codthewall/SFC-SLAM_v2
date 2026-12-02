@@ -147,6 +147,9 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   // 把当前帧的米制深度图借给跟踪器：投影匹配只能约束两个自由度，实测深度是
   // 第三道门（见 tracking/depth_gate.h）。
   input.depthMeters = &frame.depthMeters;
+  // 上一帧配到的点：分配阶段在「距离只差几位」的候选之间优先选它们（tie-break）。
+  // 带宽为 0 时跟踪器整段跳过读它，因此无条件挂上不改变旧配置的行为。
+  input.previousMatchedPointIds = &matchedPointIds;
   // 线通道的两个输入：参考关键帧的世界系线段 + 本帧的图像线段。任一侧为空时
   // 跟踪器整条跳过，行为与没有这条通道时逐位相同。
   if (lineExtractor != nullptr && currentKeyFrame != nullptr) {
@@ -201,6 +204,10 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   }
   motionModel.update(frame.timestamp, result.pose);
   trajectory.push_back(TrajectoryEntry{frame.timestamp, result.pose});
+  // 本帧配到的点集成为下一帧的「上一帧」：tie-break 的历史只认最近一次成功跟踪。
+  // 重定位帧这里是空集（`TrackResult::matchedPointIds` 不填），等于把历史清掉——
+  // 认回的参考帧换了一整片几何，旧点集没有可比性。
+  matchedPointIds = result.matchedPointIds;
 
   tracking::KeyFrameDecisionInput input;
   input.framesSinceLastKeyFrame = framesSinceLastKeyFrame;
