@@ -76,6 +76,7 @@ target_link_libraries(sfc_features PUBLIC
   opencv_features2d
   opencv_imgproc
   opencv_calib3d
+  spdlog::spdlog
 )
 
 # io：配置读取、数据源（P3.1 settings，P3.2 frame + frame_source）

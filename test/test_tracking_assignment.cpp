@@ -499,5 +499,37 @@ TEST(TrackingAssignment, 观测数门槛默认不过滤任何点) {
   EXPECT_EQ(byDefault->skippedFewObservations, 0u);
 }
 
+TEST(TrackingAssignment, 最大深度门挡掉比门槛更远的地图点) {
+  // 场景里所有点都在参考帧前方 2 m。门槛设 1 m 时应当一条对应都不剩，
+  // 门槛设 3 m 时应当与不设门槛逐位一致——后者才是「这个开关默认无害」的证据。
+  const std::vector<Eigen::Vector3d> points = gridPoints(4, 3);
+  AssignmentScene scene;
+  buildScene(scene, points,
+             [](std::size_t index) { return descriptorRow(index); },
+             [](std::size_t index) { return descriptorRow(index); });
+
+  tracking::TrackerConfig nearConfig;
+  nearConfig.minInliers = 1;
+  nearConfig.refineWithBa = false;
+  nearConfig.matchRatioTest = 0.0;
+  nearConfig.maxMatchingDepthMeters = 1.0;
+  const tracking::Tracker nearTracker(nearConfig);
+  tracking::TrackInput input =
+      makeTrackInput(scene.current, 2.0, utils::identityTransform(), scene.reference, scene.camera);
+  input.map = &scene.map;
+  const tracking::TrackOutcome outcome = nearTracker.track(input);
+  ASSERT_TRUE(std::holds_alternative<tracking::TrackingError>(outcome));
+  EXPECT_EQ(std::get<tracking::TrackingError>(outcome).code,
+            tracking::TrackingErrorCode::kTooFewProjected);
+
+  tracking::TrackerConfig openConfig = nearConfig;
+  openConfig.maxMatchingDepthMeters = 3.0;
+  const tracking::Tracker openTracker(openConfig);
+  const std::optional<tracking::TrackResult> kept = trackResultOf(openTracker.track(input));
+  ASSERT_TRUE(kept.has_value());
+  EXPECT_EQ(kept->correspondenceCount, points.size());
+  EXPECT_EQ(kept->skippedFarPoints, 0u);
+}
+
 }  // namespace
 }  // namespace sfc_slam::test

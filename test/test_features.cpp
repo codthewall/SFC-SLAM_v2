@@ -453,5 +453,39 @@ TEST(OrbExtractor, ScaleFollowsConfiguredFactor) {
     EXPECT_NEAR(keyPoint.scale, std::pow(makeConfig().scaleFactor, keyPoint.level), 1e-9);
   }
 }
+TEST(OrbExtractor, SubpixelRefinementNeverMovesAKeyByMoreThanOnePixel) {
+  // 二值棋盘的角点落在平坦区上，cornerSubPix 的法方程接近奇异，实测会给出 2.4–3.8 px 的
+  // 荒谬位移；保护必须把它们全部挡掉（宁可保留 ORB 的整数坐标，也不能把点搬走）。
+  const camera::PinholeRgbdCamera camera(makeIdealIntrinsics());
+  OrbExtractorConfig refined = makeConfig();
+  refined.subpixelRefineWindow = 5;
+  const OrbExtractor plainExtractor(camera, makeConfig());
+  const OrbExtractor refinedExtractor(camera, refined);
+  const Features plain = plainExtractor.extract(makeCheckerboard(), {});
+  const Features shifted = refinedExtractor.extract(makeCheckerboard(), {});
+  ASSERT_FALSE(plain.empty());
+  ASSERT_EQ(plain.size(), shifted.size());
+  for (std::size_t index = 0; index < plain.size(); ++index) {
+    const Eigen::Vector2d delta = shifted.keyPoints[index].pixel - plain.keyPoints[index].pixel;
+    EXPECT_LE(delta.norm(), 1.0 + 1e-9);
+  }
+}
+
+TEST(OrbExtractor, SubpixelRefinementIsOffByDefault) {
+  // 默认窗口 0 必须与旧实现逐位相同（R-034：新行为只能在显式打开时出现）。
+  const camera::PinholeRgbdCamera camera(makeIdealIntrinsics());
+  ASSERT_EQ(makeConfig().subpixelRefineWindow, 0);
+  const OrbExtractor implicitExtractor(camera, makeConfig());
+  OrbExtractorConfig explicitZero = makeConfig();
+  explicitZero.subpixelRefineWindow = 0;
+  const OrbExtractor explicitExtractor(camera, explicitZero);
+  const Features implicit = implicitExtractor.extract(makeCheckerboard(), {});
+  const Features explicitFeatures = explicitExtractor.extract(makeCheckerboard(), {});
+  ASSERT_EQ(implicit.size(), explicitFeatures.size());
+  for (std::size_t index = 0; index < implicit.size(); ++index) {
+    EXPECT_DOUBLE_EQ(implicit.keyPoints[index].pixel.x(), explicitFeatures.keyPoints[index].pixel.x());
+    EXPECT_DOUBLE_EQ(implicit.keyPoints[index].pixel.y(), explicitFeatures.keyPoints[index].pixel.y());
+  }
+}
 
 }  // namespace sfc_slam::features

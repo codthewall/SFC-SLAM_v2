@@ -36,6 +36,8 @@ struct MatchingResult {
   std::size_t rejectedByDepth = 0;
   /// 因观测数不足被门槛挡掉的候选（只有 `minPointObservationsForTracking > 1` 时才非零）。
   std::size_t skippedFewObservations = 0;
+  /// 因深度超过 `maxMatchingDepthMeters` 被挡掉的候选（门槛为 0 时恒为 0）。
+  std::size_t skippedFarPoints = 0;
 };
 
 /**

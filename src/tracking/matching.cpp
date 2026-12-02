@@ -177,9 +177,16 @@ void assignProposals(const TrackerConfig& config, std::vector<Proposal> proposal
       ++result.droppedConflict;
       continue;
     }
+    const Eigen::Vector3d& pointWorld = candidates[proposal.candidateIndex].point->position();
+    const Eigen::Vector3d inCamera =
+        utils::rotationOf(worldToCamera) * pointWorld + utils::translationOf(worldToCamera);
+    // 最大深度门放在占用特征之前：远点先让位，同一个特征还可以留给更近的点。
+    if (config.maxMatchingDepthMeters > 0.0 && inCamera.z() > config.maxMatchingDepthMeters) {
+      ++result.skippedFarPoints;
+      continue;
+    }
     used[proposal.featureIndex] = 1;
     const Eigen::Vector2d pixel = input.features.keyPoints[proposal.featureIndex].pixel;
-    const Eigen::Vector3d& pointWorld = candidates[proposal.candidateIndex].point->position();
     // 实测深度只取一次：既给「硬门」用，也随对应一起交给 motion-only BA 做深度残差。
     std::optional<double> measured;
     if (hasDepthImage) {
@@ -188,8 +195,6 @@ void assignProposals(const TrackerConfig& config, std::vector<Proposal> proposal
     if (useDepthGate && measured.has_value()) {
       // 第三道筛子：重投影只能约束两个自由度，错配可以既像又投得准；实测深度
       // 是第三个自由度，两者不符说明这条对应在三维上不可能成立。
-      const Eigen::Vector3d inCamera =
-          utils::rotationOf(worldToCamera) * pointWorld + utils::translationOf(worldToCamera);
       if (!depthAgrees(*measured, inCamera.z(), depthGate)) {
         ++result.rejectedByDepth;
         continue;

@@ -172,6 +172,14 @@ struct TrackerConfig {
   double depthGateRelative = 0.03;
   /// 取实测深度时的邻域半径（像素）。
   int depthGateRadiusPixels = 1;
+  /**
+   * @brief 参与解算的地图点最深深度（米，相机系）；0 表示不限。
+   *
+   * 前端残差诊断（GT 位姿下）：深度 ≥6 m 的观测只占 2.9%，却贡献 21.3% 的残差能量，
+   * RMS 5.288 px、超 4 px 占 66.8%（1–2 m 的观测 RMS 1.797 px）。远离视锥的深度噪声
+   * 大且常带跳变，它们是「投得准、位置错」的那一类，重投影筛不掉。
+   */
+  double maxMatchingDepthMeters = 0.0;
   /// 是否用 motion-only BA 精化 PnP 结果（关掉只剩 PnP，用于对拍）。
   bool refineWithBa = true;
   /**
@@ -339,6 +347,8 @@ struct TrackResult {
   std::size_t rejectedByDepth = 0;
   /// 被观测数门槛挡掉的候选地图点数（`minPointObservationsForTracking > 1` 时才非零）。
   std::size_t skippedFewObservations = 0;
+  /// 被最大深度门挡掉的候选地图点数（`maxMatchingDepthMeters > 0` 时才非零）。
+  std::size_t skippedFarPoints = 0;
   /// 是否成功执行了 motion-only BA。false 表示关闭或 BA 失败后回退到 PnP。
   bool refined = false;
   /// 线通道参与精化的线段对数；0 表示线通道未启用或一条也没配上。

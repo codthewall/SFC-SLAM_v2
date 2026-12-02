@@ -102,6 +102,7 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.tracker.maxHammingDistance = settings.featureMatcher.maxHammingDistance;
   configs.tracker.searchRadiusPixels = settings.tracking.matchSearchRadius;
   configs.tracker.matchRatioTest = settings.tracking.matchRatioTest;
+  configs.tracker.maxMatchingDepthMeters = settings.tracking.maxMatchingDepthMeters;
   configs.tracker.minPointObservationsForTracking =
       settings.tracking.minPointObservationsForTracking;
   configs.tracker.matchTieBreakMargin =

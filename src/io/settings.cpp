@@ -209,6 +209,8 @@ features::OrbExtractorConfig readOrb(Reader& reader) {
   orb.minFastThreshold = reader.require<int>(section, prefix, "minThFAST", orb.minFastThreshold);
   orb.gridCellSize = reader.require<int>(section, prefix, "gridCellSize", orb.gridCellSize);
   // 降级阈值是后加的可选字段：缺项时取默认 12，旧配置不需要同步修改。
+  orb.subpixelRefineWindow =
+      reader.optional<int>(section, prefix, "subpixelRefineWindow", orb.subpixelRefineWindow);
   orb.relaxedFastThreshold =
       reader.optional<int>(section, prefix, "relaxedFAST", orb.relaxedFastThreshold);
 
@@ -224,6 +226,11 @@ features::OrbExtractorConfig readOrb(Reader& reader) {
                                orb.fastThreshold));
   }
   checkIntAtLeast(reader, prefix + ".relaxedFAST", orb.relaxedFastThreshold, 1);
+  if (orb.subpixelRefineWindow < 0) {
+    reader.invalid(prefix + ".subpixelRefineWindow",
+                   fmt::format("亚像素精化窗口半径 {} 不能为负（0 表示关闭）",
+                               orb.subpixelRefineWindow));
+  }
   if (orb.relaxedFastThreshold > orb.fastThreshold) {
     reader.invalid(prefix + ".relaxedFAST",
                    fmt::format("降级阈值 {} 不应大于 iniThFAST {}：降级只能更宽松",
@@ -278,6 +285,8 @@ TrackingSettings readTracking(Reader& reader) {
   // 历史 tie-break：后加的调参项，用可选读取；旧配置缺这一项时取默认 0（关闭）。
   tracking.matchTieBreakMargin = reader.optional<int>(section, prefix, "matchTieBreakMargin",
                                                       tracking.matchTieBreakMargin);
+  tracking.maxMatchingDepthMeters = reader.optional<double>(
+      section, prefix, "maxMatchingDepthMeters", tracking.maxMatchingDepthMeters);
   tracking.minPointObservationsForTracking = reader.optional<int>(
       section, prefix, "minPointObservationsForTracking", tracking.minPointObservationsForTracking);
   tracking.minFramesBetweenKeyFrames = reader.require<int>(
@@ -337,6 +346,7 @@ TrackingSettings readTracking(Reader& reader) {
   checkDoubleAtLeast(reader, prefix + ".matchSearchRadius", tracking.matchSearchRadius, 1e-9);
   // 比值检验的 0 是合法值（关闭检验），所以不能用 checkRange 的开区间。
   checkDoubleAtLeast(reader, prefix + ".matchRatioTest", tracking.matchRatioTest, 0.0);
+  checkDoubleAtLeast(reader, prefix + ".maxMatchingDepthMeters", tracking.maxMatchingDepthMeters, 0.0);
   checkIntAtLeast(reader, prefix + ".minPointObservationsForTracking",
                   tracking.minPointObservationsForTracking, 1);
   if (tracking.matchRatioTest > 1.0) {

@@ -125,6 +125,10 @@ struct TrackingSettings {
   /// 55.9% 的点只有一条观测、位置在建点时刻冻结，深度噪声一条都平不掉，却和多次
   /// 观测的点一样进 PnP。抬高它等于「只拿多视核验过的点解位姿」，代价是候选数下降。
   int minPointObservationsForTracking = 1;
+  /// 参与解算的地图点最深深度（米，相机系）；0 表示不限。
+  ///
+  /// GT 位姿下的前端残差：深度 ≥6 m 的观测占 2.9%、却贡献 21.3% 残差能量（RMS 5.288 px）。
+  double maxMatchingDepthMeters = 0.0;
   /// 插入关键帧的最小间隔帧数。
   int minFramesBetweenKeyFrames = 20;
   /// 强制插入关键帧的最大间隔帧数：跟踪再健康，隔这么久也要插一个。
