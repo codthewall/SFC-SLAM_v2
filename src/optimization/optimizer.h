@@ -70,6 +70,21 @@ struct OptimizerConfig {
    * 但地图点的位置本身有 1~2 cm 误差，把 σ 压得更小会让位姿被点误差牵着走。
    */
   double depthSigmaMeters = 0.005;
+  /**
+   * @brief 深度残差标准差的**随距离增长项**（米/米）：`σ(z) = depthSigmaMeters + 本项·z`。
+   * 0 表示与旧实现一致（所有观测共用常数 σ）。
+   *
+   * 为什么要有这一项：RGB-D 的量测误差近似 `σ ≈ a + b·z²`（结构光/ToF 随距离平方增长），
+   * 在 1~5 m 的工作范围里用单个常数 σ 等于「近处过松、远处过紧」。fr2_desk 全量实测
+   * 深度残差 RMS 0.154 m，而 σ 取 0.005 m ⇒ 边被压得比残差紧 31 倍，LM 的正规方程
+   * 会被"看起来全都离谱"的深度残差主导，位姿反而被噪声拽着走。
+   *
+   * 默认 0：改了它就会改变所有既有序列的轨迹，按 R-034 必须留在关闭侧，由 A/B 决定
+   * 是否在具体序列的 YAML 里打开（`Optimization.depthSigmaRelativeMeters`）。
+   *
+   * 注意：`depthSigmaMeters == 0` 时深度边整条不装配，此时本项配成多少都不生效。
+   */
+  double depthSigmaRelativeMeters = 0.0;
   /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
   double depthHuberDeltaMeters = 0.05;
   /**

@@ -15,6 +15,7 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstddef>
 #include <optional>
@@ -270,6 +271,64 @@ TEST(OptimizationDepth, 像素噪声大时深度边显著降低位姿误差) {
   // 所以这里只要求「深度边确实把轴向误差再压一截」，不夸大收益。
   EXPECT_LT(depthErrorWith, depthErrorWithout * 0.8);
   EXPECT_LT(translationError(withDepth, scene.pose), 0.02);
+}
+
+/**
+ * 相对 σ：同样的深度残差，远处的观测权重应该更小。
+ *
+ * 构造一个「三个深度里只有最远那个偏了」的最小问题：1 m、3 m 读数正确，5 m 偏 +0.2 m。
+ * 位姿只有一个自由度受影响（沿视线平移 d），加权最小二乘的闭式解是
+ * `d = 0.2·w_far / (w_near + w_mid + w_far)`：
+ * - `rel = 0` 时三条权重相等 ⇒ d = 0.067（位姿被远点拽走三分之一的偏差）；
+ * - `rel = 0.05` 时 σ 分别是 0.055 / 0.155 / 0.255，权重差 21 倍 ⇒ d ≈ 0.008
+ *   （几乎只信近处那两条）。
+ * 两只手算出来的数都验，才能区分「真的按距离调了权重」和「权重只是整体变小」。
+ */
+TEST(OptimizationDepth, 相对项让远处观测的深度权重随距离下降) {
+  const camera::PinholeRgbdCamera camera = makeCamera();
+  const utils::Mat4 truth = makePose(0.0, 0.0, 0.0, Eigen::Vector3d::Zero());
+  struct Anchor {
+    Eigen::Vector3d point;
+    double measured;
+  };
+  const std::vector<Anchor> anchors{{Eigen::Vector3d(0.10, 0.08, 1.0), 1.0},
+                                    {Eigen::Vector3d(0.30, 0.24, 3.0), 3.0},
+                                    {Eigen::Vector3d(0.50, 0.40, 5.0), 5.2}};
+  std::vector<optimization::PoseObservation> observations;
+  for (const Anchor& anchor : anchors) {
+    const std::optional<Eigen::Vector2d> pixel = projectPixel(camera, truth, anchor.point);
+    ASSERT_TRUE(pixel.has_value());
+    observations.push_back(
+        optimization::PoseObservation{anchor.point, *pixel, anchor.measured});
+  }
+  // 初值沿视线偏 0.2 m：残差刚好由「初值偏差」与「远点读数偏差」共同决定。
+  const utils::Mat4 initial =
+      makePose(0.0, 0.0, 0.0, utils::translationOf(truth) + Eigen::Vector3d(0.0, 0.0, 0.2));
+
+  auto shiftWith = [&](double relativeSigma) {
+    optimization::OptimizerConfig config;
+    config.depthSigmaMeters = 0.005;
+    config.depthSigmaRelativeMeters = relativeSigma;
+    // 关掉两处鲁棒核：本用例测的是权重，不是核函数。
+    config.depthHuberDeltaMeters = 0.0;
+    config.huberDelta = 0.0;
+    optimization::G2oOptimizer optimizer(config);
+    const optimization::PoseOutcome outcome =
+        optimizer.refinePose(camera, initial, observations);
+    if (const auto* error = std::get_if<optimization::OptimizationError>(&outcome)) {
+      ADD_FAILURE() << "位姿精化失败：" << error->describe();
+      return 0.0;
+    }
+    return utils::translationOf(std::get<utils::Mat4>(outcome)).z();
+  };
+
+  const double constant = shiftWith(0.0);
+  const double relative = shiftWith(0.05);
+  // 符号为负：初值沿 +z 偏 0.2 m 时深度残差是「_pred_ - measured_ = -d」，把它们
+  // 拉回零要往 -z 走；重投影边同时在把位姿拉向 0，所以实测幅度比闭式解略小。
+  EXPECT_NEAR(constant, -0.067, 0.02);
+  EXPECT_NEAR(relative, -0.008, 0.02);
+  EXPECT_LT(std::abs(relative), std::abs(constant) * 0.5);
 }
 
 TEST(OptimizationDepth, 没有深度观测时结果与关闭深度边一致) {

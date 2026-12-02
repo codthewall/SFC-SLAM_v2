@@ -219,6 +219,27 @@ TEST(Settings, LoadsOptionalDepthOutlierMeters) {
   EXPECT_DOUBLE_EQ(settings.optimization.depthOutlierMeters, 0.45);
 }
 
+TEST(Settings, LoadsOptionalDepthSigmaRelativeMeters) {
+  // 相对项决定 σ 随距离怎么长，直接改 BA 里谁说了算，必须能从 YAML 单独配。
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "  depthHuberMeters: 0.05",
+                  "  depthHuberMeters: 0.05\n  depthSigmaRelativeMeters: 0.012");
+  const Settings settings = loadOk(injected);
+  EXPECT_DOUBLE_EQ(settings.optimization.depthSigmaRelativeMeters, 0.012);
+  // 缺省时必须是「与旧实现一致」的 0（R-034）。
+  EXPECT_DOUBLE_EQ(loadOk(std::string(kValidConfig)).optimization.depthSigmaRelativeMeters, 0.0);
+}
+
+TEST(Settings, RejectsNegativeDepthSigmaRelativeMeters) {
+  const std::string broken =
+      replaceOnce(std::string(kValidConfig), "  depthHuberMeters: 0.05",
+                  "  depthHuberMeters: 0.05\n  depthSigmaRelativeMeters: -0.01");
+  const SettingsErrors errors = loadErr(broken);
+  const SettingsError* error = findError(errors, "Optimization.depthSigmaRelativeMeters");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
 TEST(Settings, LoadsOptionalGravityPriorFlag) {
   const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
                                            "  gravityPriorEnabled: true\n  verbose: false");

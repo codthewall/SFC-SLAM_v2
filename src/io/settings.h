@@ -441,6 +441,11 @@ struct OptimizationSettings {
   /// 1σ，深度边因此比重投影边重三个数量级——调这个值会直接改变 BA 把误差
   /// 分给谁。
   double depthSigmaMeters = 0.005;
+  /// 深度残差标准差的随距离增长项（米/米）：`σ(z) = depthSigmaMeters + 本项·z`；0 = 旧行为。
+  ///
+  /// 存在理由：RGB-D 的深度噪声随距离增长（近似 `a + b·z²`），单个常数 σ 在 1~5 m 的
+  /// 工作范围里必然「近处过松、远处过紧」。默认 0 保持所有既有序列的轨迹不变（R-034）。
+  double depthSigmaRelativeMeters = 0.0;
   /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
   double depthHuberMeters = 0.05;
   /// 深度残差硬门（米）：|残差| 超过它的深度边整条摘掉；0 表示关闭。

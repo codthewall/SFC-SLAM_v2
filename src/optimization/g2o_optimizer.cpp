@@ -49,6 +49,23 @@ constexpr int kMaxTrialsAfterFailure = 10;
 constexpr double kMinimumDepth = ReprojectionEdge::kMinimumDepth;
 
 /**
+ * @brief 深度边的 1x1 信息矩阵：`σ(z) = depthSigmaMeters + depthSigmaRelativeMeters·|z|`。
+ *
+ * 相对项为 0 时算式退化成 `1/σ²`，与加这一项之前逐位相同（R-034：默认路径不变）。
+ * 取 `|z|` 而不是 `z`：点在相机后方时 `DepthResidualEdge` 自己会把残差置成退化量级，
+ * 这里不该出现负方差。
+ */
+Eigen::Matrix<double, 1, 1> depthInformationFor(const OptimizerConfig& config, double depth) {
+  double sigma = config.depthSigmaMeters;
+  if (config.depthSigmaRelativeMeters > 0.0) {
+    sigma += config.depthSigmaRelativeMeters * std::abs(depth);
+  }
+  Eigen::Matrix<double, 1, 1> information;
+  information(0, 0) = 1.0 / (sigma * sigma);
+  return information;
+}
+
+/**
  * @brief 装配一套 LM 求解器，所有权交给调用方（随后转交给 SparseOptimizer）。
  *
  * 返回裸指针而不是 unique_ptr：`g2o::SparseOptimizer::setAlgorithm` 会接管所有权
@@ -288,8 +305,6 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
   // 共面场景下位姿会在这个方向上漂。实测深度正好补上这个自由度。
   // 没有深度（深度洞、或数据源无深度）的观测直接跳过，不当成「深度 = 0」。
   if (mConfig.depthSigmaMeters > 0.0) {
-    Eigen::Matrix<double, 1, 1> depthInformation;
-    depthInformation(0, 0) = 1.0 / (mConfig.depthSigmaMeters * mConfig.depthSigmaMeters);
     for (const Prepared& observation : prepared) {
       if (!(observation.measuredDepth > 0.0)) {
         continue;
@@ -301,7 +316,8 @@ PoseOutcome G2oOptimizer::refinePose(const camera::Camera& camera, const utils::
       depthEdge->setVertex(0, poseVertex);
       depthEdge->setPointWorld(observation.pointWorld);
       depthEdge->setMeasurement(observation.measuredDepth);
-      depthEdge->setInformation(depthInformation);
+      depthEdge->setInformation(
+          depthInformationFor(mConfig, observation.measuredDepth));
       if (mConfig.depthHuberDeltaMeters > 0.0) {
         // 与重投影边同一个所有权规则：鲁棒核归边自己释放，不要共享实例。
         auto* kernel = new g2o::RobustKernelHuber();
@@ -421,8 +437,6 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
   // 局部 BA 的深度边：把地图点沿视线方向钉在实测深度上。重投影看不见这个自由度，
   // 而地图点的沿视线误差恰恰是「位姿误差 → 点位置 → 又复现位姿误差」那条自洽回路的载体。
   if (mConfig.depthSigmaMeters > 0.0) {
-    Eigen::Matrix<double, 1, 1> depthInformation;
-    depthInformation(0, 0) = 1.0 / (mConfig.depthSigmaMeters * mConfig.depthSigmaMeters);
     for (const BaObservation& observation : observations) {
       if (!(observation.measuredDepthMeters > 0.0)) {
         continue;
@@ -438,7 +452,7 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
       depthEdge->setVertex(0, pointVertices[observation.pointIndex]);
       depthEdge->setVertex(1, frameVertices[observation.frameIndex]);
       depthEdge->setMeasurement(observation.measuredDepthMeters);
-      depthEdge->setInformation(depthInformation);
+      depthEdge->setInformation(depthInformationFor(mConfig, observation.measuredDepthMeters));
       if (mConfig.depthHuberDeltaMeters > 0.0) {
         auto* kernel = new g2o::RobustKernelHuber();
         kernel->setDelta(mConfig.depthHuberDeltaMeters);

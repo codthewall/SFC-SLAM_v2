@@ -312,6 +312,7 @@ optimization::OptimizerConfig makeOptimizerConfig(const io::Settings& settings) 
   config.lambdaInitial = settings.optimization.lambdaInitial;
   config.verbose = settings.optimization.verbose;
   config.depthSigmaMeters = settings.optimization.depthSigmaMeters;
+  config.depthSigmaRelativeMeters = settings.optimization.depthSigmaRelativeMeters;
   config.depthHuberDeltaMeters = settings.optimization.depthHuberMeters;
   config.depthOutlierMeters = settings.optimization.depthOutlierMeters;
   return config;
