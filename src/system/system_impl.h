@@ -27,6 +27,7 @@
 #include "io/settings.h"
 #include "map/map.h"
 #include "mapping/local_mapper.h"
+#include "mapping/depth_fold.h"
 #include "mapping/loop_detector.h"
 #include "mapping/plane_cache.h"
 #include "mapping/async_local_ba.h"
@@ -94,6 +95,13 @@ struct System::Impl {
     /// 精化带来的点法内点数变化之和：负值说明线精化在损害点法一致性。
     long long inlierDelta = 0;
   } lineStats;
+  /**
+   * 深度回灌的累计漏斗（见 `mapping/depth_fold.h`）。
+   *
+   * 和线通道同理：只看 ATE 分不清「一次都没折」和「折了但没收益」，所以把
+   * 输入样本、折入、以及三类跳过分开累计，收尾时打一行。
+   */
+  mapping::DepthFoldSummary depthFoldStats;
   std::unique_ptr<io::FrameSource> frameSource;
   std::shared_ptr<const optimization::Optimizer> optimizer;
   map::Map map;
@@ -168,6 +176,14 @@ struct System::Impl {
   /// 插入关键帧并立刻跑一次局部建图。
   bool insertKeyFrame(const io::Frame& frame, const features::Features& features,
                       const utils::Mat4& pose);
+  /**
+   * @brief 把跟踪器已确认的对应上的实测深度折进地图点位置。
+   *
+   * `configs.depthFold.enabled` 为假时立即返回（R-034）。开了也只是把深度按 1/n
+   * 运行平均折进位置，不新增观测条数，不动 BA 的装配结构。
+   */
+  void foldTrackingDepths(const features::Features& features,
+                          const tracking::TrackResult& result);
   /// 融合 → 三角化 → 局部 BA → 剔除 → 闭环。前四步顺序不可交换。
   void runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame* seedFrame);
 

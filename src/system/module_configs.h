@@ -29,6 +29,7 @@
 #include "mapping/local_fuse.h"
 #include "mapping/local_mapper.h"
 #include "mapping/global_ba.h"
+#include "mapping/depth_fold.h"
 #include "mapping/loop_detector.h"
 #include "mapping/plane_extractor.h"
 #include "optimization/optimizer.h"
@@ -56,6 +57,8 @@ struct ModuleConfigs {
   tracking::KeyFrameDecisionConfig keyFrameDecision;
   /// 三角化参数。
   mapping::LocalMapperConfig localMapper;
+  /// 深度回灌参数（把跟踪已确认对应上的实测深度折进点位置）。
+  mapping::DepthFoldConfig depthFold;
   /// 局部融合参数（把邻居已观测的点挂到新关键帧上）。
   mapping::LocalFuseConfig localFuse;
   /// 局部 BA 参数。

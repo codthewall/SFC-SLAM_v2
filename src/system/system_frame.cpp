@@ -22,10 +22,12 @@
 #include <variant>
 #include <vector>
 
+#include "camera/camera.h"
 #include "io/frame.h"
 #include "io/frame_source.h"
 #include "map/key_frame.h"
 #include "map/map.h"
+#include "mapping/depth_fold.h"
 #include "system/system.h"
 #include "system/stage_timings.h"
 #include "system/system_impl.h"
@@ -208,6 +210,12 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   // 重定位帧这里是空集（`TrackResult::matchedPointIds` 不填），等于把历史清掉——
   // 认回的参考帧换了一整片几何，旧点集没有可比性。
   matchedPointIds = result.matchedPointIds;
+  // 深度回灌（默认关）：把跟踪已确认对应上的实测深度折进点位置。
+  //
+  // 放在关键帧判定**之前**：回灌改的是点位置，判定读的是内点数与视差，
+  // 两件事互不影响；但放前面能让本帧之后的所有消费方（插入、BA、剔除）看到
+  // 已经更新过的位置，避免「判定用的是旧位置、建图用的是新位置」这种半更新状态。
+  foldTrackingDepths(features, result);
 
   tracking::KeyFrameDecisionInput input;
   input.framesSinceLastKeyFrame = framesSinceLastKeyFrame;
@@ -285,6 +293,42 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   report.status = FrameStatus::kKeyFrameInserted;
   report.message = decision.describe();
   return report;
+}
+
+void System::Impl::foldTrackingDepths(const features::Features& features,
+                                      const tracking::TrackResult& result) {
+  if (!configs.depthFold.enabled || result.correspondences.empty()) {
+    return;
+  }
+  // 相机模型取参考关键帧自带的那一份：本帧只是普通帧，没有自己的相机对象。
+  // 重定位帧同样处理——位姿是别处认回来的，深度量测本身仍然可比（同一台相机）。
+  const camera::Camera* cameraPtr = currentKeyFrame != nullptr ? currentKeyFrame->camera() : nullptr;
+  if (cameraPtr == nullptr) {
+    return;
+  }
+  std::vector<mapping::DepthFoldSample> samples;
+  samples.reserve(result.correspondences.size());
+  for (const tracking::TrackedCorrespondence& correspondence : result.correspondences) {
+    if (correspondence.featureIndex >= features.keyPoints.size()) {
+      continue;
+    }
+    const features::KeyPoint& keyPoint = features.keyPoints[correspondence.featureIndex];
+    mapping::DepthFoldSample sample;
+    sample.pointId = correspondence.pointId;
+    sample.bearing = keyPoint.bearing;
+    sample.pixel = correspondence.pixel;
+    sample.depthMeters = correspondence.measuredDepthMeters;
+    samples.push_back(sample);
+  }
+  const mapping::DepthFoldSummary fold =
+      mapping::foldTrackingDepths(map, *cameraPtr, result.pose, samples, configs.depthFold);
+  depthFoldStats.samples += fold.samples;
+  depthFoldStats.folded += fold.folded;
+  depthFoldStats.skippedNoPoint += fold.skippedNoPoint;
+  depthFoldStats.skippedNoDepth += fold.skippedNoDepth;
+  depthFoldStats.skippedReprojection += fold.skippedReprojection;
+  depthFoldStats.skippedDelta += fold.skippedDelta;
+  depthFoldStats.skippedObservationCount += fold.skippedObservationCount;
 }
 
 }  // namespace sfc_slam::system

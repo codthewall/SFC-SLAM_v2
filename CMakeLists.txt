@@ -191,6 +191,7 @@ add_library(sfc_mapping
   src/mapping/depth_scale.cpp
   src/mapping/local_culling.cpp
   src/mapping/local_fuse.cpp
+  src/mapping/depth_fold.cpp
   src/mapping/local_match.cpp
   src/mapping/local_mapper.cpp
   src/mapping/loop_closure.cpp
@@ -359,6 +360,7 @@ sfc_add_test(mapping
   test/test_local_mapper_failures.cpp
   test/test_local_mapper_config.cpp
   test/test_mapping_depth_points.cpp
+  test/test_mapping_depth_fold.cpp
   test/test_local_fuse.cpp
   test/test_mapping_async_ba.cpp
   test/test_local_ba.cpp

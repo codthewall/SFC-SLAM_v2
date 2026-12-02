@@ -353,6 +353,7 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   result.rejectedByDepth = matching.rejectedByDepth;
   // tie-break 历史的快照：交给会话层保存，下一帧原样带回来（跟踪器无状态）。
   result.matchedPointIds = detail::matchedPointIds(matching.correspondences);
+  // 逐条对应（含实测深度）交给上层做深度回灌；这里 move 掉，避免每帧多拷一份。
 
   // 内点用「最终位姿 + 重投影阈值」统一重算，而不是直接用 RANSAC 给出的计数：
   // RANSAC 的内点集是在若干候选模型里挑出的最优模型上统计的，与最终位姿
@@ -400,6 +401,9 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   // 以参考关键帧位姿为基线，与本帧位姿张成的夹角即三角化可用的基线张角。
   result.medianParallaxDeg =
       detail::medianParallaxDegrees(matching.correspondences, input.reference->pose(), result.pose);
+  // 逐条对应（含实测深度）交给上层做深度回灌。放在最后 move：前面几段（内点重算、
+  // 位姿精化、线精化、视差）都还要读它。
+  result.correspondences = std::move(matching.correspondences);
   return result;
 }
 

@@ -366,6 +366,15 @@ struct TrackResult {
    * 候选。重定位得到的帧不填（整批几何都换了，旧历史不再可比）。
    */
   std::vector<std::uint64_t> matchedPointIds;
+  /**
+   * @brief 进入求解的那批对应（点 ↔ 特征 ↔ 像素 ↔ 实测深度）。
+   *
+   * 给「深度回灌」用（`mapping::foldTrackingDepths`）：它要的是「哪个点在该帧哪个
+   * 像素、实测深度多少」，`matchedPointIds` 只有编号，拿不到逐条深度。重定位帧也填
+   * （认回的对应同样是可信的），但调用方若只想要帧间跟踪的结果，按 `relocalized`
+   * 判断即可。
+   */
+  std::vector<TrackedCorrespondence> correspondences;
 };
 
 using TrackOutcome = std::variant<TrackResult, TrackingError>;

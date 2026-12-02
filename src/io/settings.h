@@ -325,6 +325,32 @@ struct LocalMappingSettings {
   double depthSampleDiscontinuityMeters = 0.0;
 
   /**
+   * 把跟踪阶段已确认对应上的实测深度折进地图点位置（见 `mapping/depth_fold.h`）。
+   *
+   * 与 `attachDepthPointObservations` 的区别：那条路自己按描述子半径找伙伴补挂，
+   * 实测负收益；这条路只吃跟踪器已经给出、且通过 PnP 的对应，不新增观测条数，
+   * 只把「建点时的单次深度量测」变成「多次量测的运行平均」。
+   *
+   * 默认关（R-034）：关掉时 `foldTrackingDepths` 立即返回，轨迹逐位不变。
+   */
+  bool foldTrackingDepth = false;
+
+  /**
+   * 深度回灌的位置一致性上限（米）。
+   *
+   * 超过就判为「这条对应挂错了物理点」，既不折平均也不记样本。
+   */
+  double foldTrackingDepthMaxDeltaMeters = 0.10;
+
+  /**
+   * 只回灌观测数**不超过**该值的地图点；0 表示不限。
+   *
+   * 默认 1 = 只折单观测点。多观测点的位置已被局部 BA 求解过，再拿单帧深度去拉
+   * 它等于用噪声大的一方修正噪声小的一方（实测整批点都折时 ATE 均值略差）。
+   */
+  int foldTrackingDepthMaxObservations = 1;
+
+  /**
    * 局部 BA 是否挪到后台线程求解（见 mapping/async_local_ba.h）。
    *
    * 打开后主线程只做「装配快照 + 写回」，求解在另一个线程跑：实测整段 wall 从 45 s 降到

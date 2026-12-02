@@ -150,6 +150,12 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.localMapper.depthSampleRadiusPixels = settings.localMapping.depthSampleRadiusPixels;
   configs.localMapper.depthSampleDiscontinuityMeters =
       settings.localMapping.depthSampleDiscontinuityMeters;
+  configs.depthFold.enabled = settings.localMapping.foldTrackingDepth;
+  configs.depthFold.maxPositionDeltaMeters = settings.localMapping.foldTrackingDepthMaxDeltaMeters;
+  configs.depthFold.maxObservationsToFold = static_cast<std::size_t>(
+      settings.localMapping.foldTrackingDepthMaxObservations);
+  // 重投影复核与 PnP 用同一个阈值：同一批对应、同一套判据，口径不该有两份。
+  configs.depthFold.maxReprojectionPixels = settings.tracking.pnpReprojectionError;
   configs.localMapper.triangulation.minParallaxDegrees = settings.localMapping.minParallaxDeg;
   configs.localMapper.triangulation.maxReprojectionErrorPixels =
       settings.localMapping.maxReprojectionError;

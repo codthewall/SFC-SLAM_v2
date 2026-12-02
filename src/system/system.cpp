@@ -276,6 +276,14 @@ void System::shutdown() {
                    static_cast<double>(mImpl->lineStats.inlierDelta) / frames);
     }
   }
+  // 深度回灌：开了才打，关着时这些计数全是 0，打出来只是噪声。
+  if (mImpl->configs.depthFold.enabled) {
+    spdlog::info("System: 深度回灌 样本 {}，折入 {}（无点 {}，无深度 {}，外点 {}，错挂 {}，已有观测 {}）",
+                 mImpl->depthFoldStats.samples, mImpl->depthFoldStats.folded,
+                 mImpl->depthFoldStats.skippedNoPoint, mImpl->depthFoldStats.skippedNoDepth,
+                 mImpl->depthFoldStats.skippedReprojection, mImpl->depthFoldStats.skippedDelta,
+                 mImpl->depthFoldStats.skippedObservationCount);
+  }
   spdlog::info("SFC-SLAM_v2 已关闭：处理 {} 帧，跟踪成功 {} 帧，失败 {} 帧，地图 {} 关键帧 {} 点",
                mImpl->framesProcessed, mImpl->framesTracked, mImpl->framesFailed,
                mImpl->map.keyFrameCount(), mImpl->map.mapPointCount());

@@ -423,6 +423,15 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
       section, prefix, "depthSampleRadiusPixels", mapping.depthSampleRadiusPixels);
   mapping.depthSampleDiscontinuityMeters = reader.optional<double>(
       section, prefix, "depthSampleDiscontinuityMeters", mapping.depthSampleDiscontinuityMeters);
+  mapping.foldTrackingDepth = reader.optional<bool>(section, prefix, "foldTrackingDepth",
+                                                    mapping.foldTrackingDepth);
+  mapping.foldTrackingDepthMaxDeltaMeters =
+      reader.optional<double>(section, prefix, "foldTrackingDepthMaxDeltaMeters",
+                              mapping.foldTrackingDepthMaxDeltaMeters);
+  // 0 = 不限；默认 1 只折单观测点（位置没进过 BA，才需要这条通道去修）。
+  mapping.foldTrackingDepthMaxObservations = reader.optional<int>(
+      section, prefix, "foldTrackingDepthMaxObservations",
+      mapping.foldTrackingDepthMaxObservations);
 
   checkDoubleAtLeast(reader, prefix + ".minParallaxDeg", mapping.minParallaxDeg, 0.0);
   checkDoubleAtLeast(reader, prefix + ".maxReprojectionError", mapping.maxReprojectionError, 1e-9);
@@ -432,6 +441,10 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
   checkIntAtLeast(reader, prefix + ".depthSampleRadiusPixels", mapping.depthSampleRadiusPixels, 0);
   checkDoubleAtLeast(reader, prefix + ".depthSampleDiscontinuityMeters",
                      mapping.depthSampleDiscontinuityMeters, 0.0);
+  checkDoubleAtLeast(reader, prefix + ".foldTrackingDepthMaxDeltaMeters",
+                     mapping.foldTrackingDepthMaxDeltaMeters, 1e-9);
+  checkIntAtLeast(reader, prefix + ".foldTrackingDepthMaxObservations",
+                  mapping.foldTrackingDepthMaxObservations, 0);
   checkRange(reader, prefix + ".redundantKeyFrameRatio", mapping.redundantKeyFrameRatio, 0.0,
              1.0 + 1e-12, "");
 
