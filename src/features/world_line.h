@@ -125,8 +125,9 @@ struct ProjectedLine {
  * @param pixel 像素坐标（四舍五入到最近整数格，不插值）。
  * @return 有效深度（有限且 > 0）时返回值，否则 nullopt。
  *
- * 不插值的理由与 `mapping::detail::depthAtPixel` 一致：深度图在物体边界上
- * 是跳变的，插值出的中间值两边都不属于。
+ * 取样语义只有一份实现（`features::sampleDepthMeters`），这里保留窄接口是为了
+ * 让线通道的调用点不必关心取样参数。不插值的理由：深度图在物体边界上是跳变的，
+ * 插值出的中间值两边都不属于。
  */
 [[nodiscard]] std::optional<double> depthAtPixel(const cv::Mat& depthMeters,
                                                  const Eigen::Vector2d& pixel);

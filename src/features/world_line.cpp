@@ -13,31 +13,14 @@
 
 #include <opencv2/core.hpp>
 
+#include "features/depth_sampling.h"
+
 namespace sfc_slam::features {
 
-namespace {
-
-/// 深度必须是有限正数；0 与 NaN 都是「没有测量」。
-[[nodiscard]] bool isValidDepth(float value) {
-  return std::isfinite(value) && value > 0.0f;
-}
-
-}  // namespace
-
 std::optional<double> depthAtPixel(const cv::Mat& depthMeters, const Eigen::Vector2d& pixel) {
-  if (depthMeters.empty() || depthMeters.type() != CV_32FC1) {
-    return std::nullopt;
-  }
-  const int column = static_cast<int>(std::lround(pixel.x()));
-  const int row = static_cast<int>(std::lround(pixel.y()));
-  if (column < 0 || row < 0 || column >= depthMeters.cols || row >= depthMeters.rows) {
-    return std::nullopt;
-  }
-  const float value = depthMeters.at<float>(row, column);
-  if (!isValidDepth(value)) {
-    return std::nullopt;
-  }
-  return static_cast<double>(value);
+  // 取样语义统一在 features/depth_sampling：这里是保留给线通道的窄接口，
+  // 默认参数即历史上的「最近格单像素」，行为与重构前逐位一致。
+  return sampleDepthMeters(depthMeters, pixel);
 }
 
 std::vector<WorldLine> liftLinesToWorld(const std::vector<LineSegment>& segments,

@@ -67,6 +67,7 @@ add_library(sfc_features
   src/features/feature_matcher.cpp
   src/features/line_extractor.cpp
   src/features/world_line.cpp
+  src/features/depth_sampling.cpp
 )
 target_link_libraries(sfc_features PUBLIC
   sfc_common
@@ -302,6 +303,7 @@ sfc_add_test(features
   test/test_feature_matcher_geometry.cpp
   test/test_line_extractor.cpp
   test/test_world_line.cpp
+  test/test_features_depth_sampling.cpp
 )
 # io 的测试按「配置 / 数据源 / 轨迹」三块分文件。P8.2 追加轨迹读写与评测：
 # 轨迹写读要闭环（写出去能被读回来且含义不变），评测要数值对拍（ATE/RPE 已知真值）。
