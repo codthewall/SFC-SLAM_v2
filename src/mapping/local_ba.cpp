@@ -122,7 +122,14 @@ std::string validateLocalBaConfig(const LocalBaConfig& config) {
   if (config.maxCovisibleKeyFrames == 0) {
     return "maxCovisibleKeyFrames 必须大于等于 1";
   }
-  if (config.minObservationsPerPoint < 2) {
+  // 单观测点放行时门槛本来就是 1，硬下限也跟着降一档；两者必须一致——
+  // 一个说「门槛是多少」、一个说「允不允许破例」，同时给 2 和 true 是自相矛盾的
+  // 配置，读代码的人无法判断到底想干什么。
+  if (config.allowSingleObservationPoints) {
+    if (config.minObservationsPerPoint != 1) {
+      return "allowSingleObservationPoints 打开时 minObservationsPerPoint 必须取 1";
+    }
+  } else if (config.minObservationsPerPoint < 2) {
     return "minObservationsPerPoint 必须大于等于 2";
   }
   if (config.gravityPriorEnabled) {
@@ -185,7 +192,7 @@ LocalBaSnapshotOutcome captureLocalBaSnapshot(map::Map& map, map::KeyFrame& keyF
   const Window window = collectWindow(map, keyFrame, config);
   std::size_t droppedUnderConstrained = 0;
   const std::vector<map::MapPoint*> points =
-      collectPoints(map, window, config.minObservationsPerPoint, droppedUnderConstrained);
+      collectPoints(map, window, config, droppedUnderConstrained);
   LocalBaSnapshot snapshot = buildInput(window, points, config, cache);
   snapshot.camera = camera;
   snapshot.droppedUnderConstrainedPoints = droppedUnderConstrained;

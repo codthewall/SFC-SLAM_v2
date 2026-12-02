@@ -147,6 +147,12 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   // 把当前帧的米制深度图借给跟踪器：投影匹配只能约束两个自由度，实测深度是
   // 第三道门（见 tracking/depth_gate.h）。
   input.depthMeters = &frame.depthMeters;
+  // 线通道的两个输入：参考关键帧的世界系线段 + 本帧的图像线段。任一侧为空时
+  // 跟踪器整条跳过，行为与没有这条通道时逐位相同。
+  if (lineExtractor != nullptr && currentKeyFrame != nullptr) {
+    input.referenceLines = &currentKeyFrame->worldLines();
+    input.currentSegments = &currentLines.segments;
+  }
 
   const tracking::SessionResult outcome = [&] {
     const ScopedStageTimer stage(timings.trackMillis);
@@ -214,8 +220,37 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   input.inlierCount = result.inlierCount;
   input.correspondenceCount = result.correspondenceCount;
   input.medianParallaxDeg = result.medianParallaxDeg;
+  // 滞回状态：把上一帧的闸门结论回填进来。带宽为 0 时 decide() 不读它，
+  // 所以这里无条件赋值不会改变旧配置的行为。
+  input.parallaxGateOpen = parallaxGateOpen;
+  input.trackingWeak = trackingWeak;
+  input.inlierQualityOk = inlierQualityOk;
+
+  // 线通道的逐帧统计：只看 ATE 分不清「没触发」和「触发了没收益」，
+  // 所以把配对、门槛、采纳三层都记下来。
+  if (result.lineMatches > 0 || result.lineSkippedProjection > 0) {
+    ++lineStats.frames;
+    lineStats.matched += result.lineMatches;
+    lineStats.skippedProjection += result.lineSkippedProjection;
+    lineStats.rejectedDirection += result.lineRejectedDirection;
+    lineStats.rejectedDistance += result.lineRejectedDistance;
+    if (result.lineMatches >= configs.tracker.lineRefinementMinLines) {
+      ++lineStats.worthRefining;
+      lineStats.initialCost += result.lineInitialCost;
+      lineStats.finalCost += result.lineFinalCost;
+      lineStats.inlierDelta += static_cast<long long>(result.lineRefinedInliers) -
+                              static_cast<long long>(result.inlierCount);
+    }
+    if (result.lineRefined) {
+      ++lineStats.refined;
+    }
+  }
 
   const tracking::KeyFrameDecision decision = decider.decide(input);
+  // 无论这一帧插不插帧，三个滞回状态都要带回去给下一帧——滞回本来就该跨帧生效。
+  parallaxGateOpen = decision.parallaxGateOpen;
+  trackingWeak = decision.trackingWeak;
+  inlierQualityOk = decision.inlierQualityOk;
   // 漏斗计数：参考帧地图点到「可用对应」之间有三道门，恒等式
   // 候选 = 跳过投影 + 跳过匹配 + 比值拒 + 冲突丢 + 对应。三者修法不同（第一道查
   // 位姿与几何，第二道查半径与阈值，第三道查匹配歧义与特征密度），只看到最终

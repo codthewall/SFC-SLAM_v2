@@ -13,12 +13,14 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Core>
 #include <opencv2/core.hpp>
 
 #include "features/feature_extractor.h"
+#include "features/world_line.h"
 #include "utils/se3.h"
 
 namespace sfc_slam::camera {
@@ -89,6 +91,21 @@ class KeyFrame {
   /// 标记剔除。真正从 Map 中摘除由 Map::eraseKeyFrame 负责。
   void setBad() { mBad = true; }
 
+  /**
+   * @brief 本帧的世界系线段（已按本帧位姿反投影到世界坐标）。
+   *
+   * 与地图点是两套独立结构：线段不参与共视图、不被 BA 直接优化，只在
+   * `LINE-1` 的位姿精化里作为「形状约束」被使用。之所以允许由外部直接写入
+   * （而不是像地图点那样必须走 Map），是因为它没有任何反向引用需要维护——
+   * 写进去就是一份不可变的几何快照。
+   *
+   * 为空表示该帧没有线段通道输出（线段通道关闭、或该帧没有通过的线段）。
+   */
+  [[nodiscard]] const std::vector<features::WorldLine>& worldLines() const { return mWorldLines; }
+
+  /// 设置本帧的世界系线段（覆盖）。
+  void setWorldLines(std::vector<features::WorldLine> lines) { mWorldLines = std::move(lines); }
+
  private:
   // 观测关系的唯一修改入口是 Map，保证 Map 的版本号能覆盖所有结构变化。
   friend class Map;
@@ -106,6 +123,7 @@ class KeyFrame {
   cv::Mat mDepthMeters;
   const camera::Camera* mCamera;
   std::map<const MapPoint*, std::size_t> mObservations;
+  std::vector<features::WorldLine> mWorldLines;
   bool mBad = false;
 };
 

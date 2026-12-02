@@ -51,16 +51,21 @@ struct Window {
  * @brief 选出参与优化的地图点。
  *
  * 少于 `minObservations` 次观测的点沿视线方向没有约束，交给求解器只会被自由位姿推到
- * 任意深度。按编号升序输出，同一份地图两跑才可能逐位对上。
+ * 任意深度。
+ *
+ * 唯一的例外是 `config.allowSingleObservationPoints`：单观测点在重投影上确实没有
+ * 纵向约束，但只要那一帧在该像素有实测深度，BA 就会给它建一条 `DepthXyzEdge`，
+ * 纵向自由度由深度边钉住。此时要求「观测不足 2 次的点必须有实测深度」，
+ * 没深度的点仍然按原规则丢弃。
  *
  * @param map 地图，只读。
  * @param window 局部窗口。
- * @param minObservations 进入优化的最少观测次数。
+ * @param config 参数；用到 `minObservationsPerPoint` 与 `allowSingleObservationPoints`。
  * @param droppedUnderConstrained 输出：因观测不足被丢弃的点数。
  * @return 地图点，按编号升序。
  */
 [[nodiscard]] std::vector<map::MapPoint*> collectPoints(map::Map& map, const Window& window,
-                                                        std::size_t minObservations,
+                                                        const LocalBaConfig& config,
                                                         std::size_t& droppedUnderConstrained);
 
 /**

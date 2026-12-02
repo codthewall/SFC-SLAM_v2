@@ -24,6 +24,8 @@
 
 #include "camera/camera.h"
 #include "optimization/g2o_optimizer.h"
+#include "tracking/line_matching.h"
+#include "tracking/line_pose_refinement.h"
 #include "tracking/matching.h"
 #include "tracking/pnp_solver.h"
 #include "tracking/projection_match.h"
@@ -157,6 +159,83 @@ void applyRefinement(const optimization::Optimizer& optimizer, const camera::Cam
   result.refined = refined.refined;
 }
 
+/**
+ * @brief 线通道的配置检查：这条通道要么完整可用，要么整条跳过。
+ *
+ * 拆出来是为了让 `track()` 的主流程保持可读：线通道有六项前置条件（开关、
+ * 参考线段、当前线段、相机、最小条数），全挤在流程里会把「点法求解」这条
+ * 主线淹掉。
+ */
+[[nodiscard]] bool lineChannelUsable(const TrackInput& input, const TrackerConfig& config) {
+  if (!config.lineRefinementEnabled) {
+    return false;
+  }
+  if (input.referenceLines == nullptr || input.referenceLines->empty()) {
+    return false;
+  }
+  if (input.currentSegments == nullptr || input.currentSegments->empty()) {
+    return false;
+  }
+  return input.reference != nullptr && input.camera != nullptr;
+}
+
+/**
+ * @brief 跑一次线方向精化，并把结果按「内点数不下降」的既定口径决定是否采纳。
+ *
+ * 与 motion-only BA 共用同一条采纳规则（`src/tracking/tracker.cpp` 的
+ * `refineTrackedPose`）：精化只有在「用最终位姿重算的重投影内点数没有下降」
+ * 时才写回。理由相同——线方向约束的是旋转，而旋转的小幅修正可能让某些点的
+ * 重投影刚好越过阈值；不设这条闸门，线通道会以「看起来更平滑」的代价悄悄
+ * 拉低点的内点数。
+ *
+ * 采纳后内点数按 `correspondences` 重算，与 PnP/BA 的口径完全一致。
+ */
+void applyLineRefinement(const TrackInput& input, const TrackerConfig& config,
+                         const std::vector<TrackedCorrespondence>& correspondences,
+                         TrackResult& result) {
+  const LineMatchResult matching =
+      matchLines(*input.camera, result.pose, *input.referenceLines, *input.currentSegments);
+  result.lineMatches = matching.matches.size();
+  result.lineSkippedProjection = matching.skippedProjection;
+  result.lineRejectedDirection = matching.rejectedDirection;
+  result.lineRejectedDistance = matching.rejectedDistance;
+  if (matching.matches.size() < config.lineRefinementMinLines) {
+    // 少数几条线撑不起 6 自由度：正规方程沿「线方向张成的子空间」之外几乎奇异，
+    // 解出来的位姿可能在任何方向上漂。这里直接放弃，而不是让 LM 去拟合噪声。
+    return;
+  }
+
+  LineRefinementConfig lineConfig;
+  lineConfig.maxIterations = config.lineRefinementIterations;
+  lineConfig.huberDeltaPixels = config.lineHuberDeltaPixels;
+  lineConfig.minLines = config.lineRefinementMinLines;
+  const std::vector<LineDirectionCorrespondence> built =
+      buildLineCorrespondences(*input.referenceLines, *input.currentSegments, matching.matches);
+  // 整体权重缩放：线约束的信噪比低于点约束（端点深度偏 3.8% ⇒ 2 m 处偏 7.6 cm）。
+  std::vector<LineDirectionCorrespondence> lineCorrespondences = built;
+  for (LineDirectionCorrespondence& correspondence : lineCorrespondences) {
+    correspondence.weight *= config.lineWeightScale;
+  }
+  const std::optional<LineRefinementResult> refined =
+      refinePoseWithLines(*input.camera, result.pose, lineCorrespondences, lineConfig);
+  if (!refined.has_value()) {
+    return;
+  }
+
+  const std::size_t refinedInliers =
+      detail::countInliers(correspondences, *input.camera, refined->pose,
+                           config.pnpReprojectionError);
+  result.lineInitialCost = refined->initialCost;
+  result.lineFinalCost = refined->finalCost;
+  result.lineRefinedInliers = refinedInliers;
+  if (refinedInliers < result.inlierCount) {
+    return;
+  }
+  result.pose = refined->pose;
+  result.inlierCount = refinedInliers;
+  result.lineRefined = true;
+}
+
 /// 用 Tracker 配置拼一份 PnP 请求（把配置字段搬到求解器入参）。
 [[nodiscard]] detail::PnpRequest makePnpRequest(
     const TrackerConfig& config, const std::vector<TrackedCorrespondence>& correspondences,
@@ -219,6 +298,18 @@ Tracker::Tracker(TrackerConfig config, std::shared_ptr<const optimization::Optim
   }
   if (mConfig.coarseMinLevel < 0) {
     throw std::invalid_argument("Tracker: coarseMinLevel 不能为负");
+  }
+  if (mConfig.lineRefinementMinLines < 1) {
+    throw std::invalid_argument("Tracker: lineRefinementMinLines 必须大于等于 1");
+  }
+  if (!(mConfig.lineHuberDeltaPixels > 0.0)) {
+    throw std::invalid_argument("Tracker: lineHuberDeltaPixels 必须为正");
+  }
+  if (!(mConfig.lineWeightScale > 0.0)) {
+    throw std::invalid_argument("Tracker: lineWeightScale 必须为正（0 用开关关闭线通道）");
+  }
+  if (mConfig.lineRefinementIterations < 1) {
+    throw std::invalid_argument("Tracker: lineRefinementIterations 必须大于等于 1");
   }
 }
 
@@ -295,6 +386,12 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
 
   if (result.inlierCount < static_cast<std::size_t>(mConfig.minInliers)) {
     return makeInlierError("最终", result.inlierCount, mConfig.minInliers);
+  }
+
+  // 线通道排在这之后：它只能修正旋转，而旋转的前提是「这一帧已经被点法认下来」。
+  // 放在 PnP/BA 之前会让线去救一个连对应都凑不齐的帧，那是拿几何约束去猜。
+  if (lineChannelUsable(input, mConfig)) {
+    applyLineRefinement(input, mConfig, matching.correspondences, result);
   }
 
   // 视差用**最终位姿**算：BA 前后能差出零点几度，而 2° 闸门就卡在这个量级上。

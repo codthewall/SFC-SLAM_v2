@@ -68,6 +68,33 @@ struct LocalMapperConfig {
   int maxHammingDistance = 50;
   /// 最近邻距离比阈值，越小越严。
   double nnRatio = 0.8;
+  /**
+   * 深度直建的点，是否再到共视邻域补挂一条观测。
+   *
+   * ## 为什么需要
+   * 只有一条观测的点进不了任何 BA（`minObservationsPerPoint` 与全局 BA 的
+   * `minObservations` 都是 2 起），位置在建点那一刻就冻结了。fr2 全量实测
+   * （T1 诊断）：这类点占 55.9%，却贡献 96.1% 的前端残差能量（RMS 8.3 px）。
+   *
+   * ## 为什么默认关
+   * 开启后 ATE 从 32.463 mm 变成 51.331 mm（fr2 全量，2026-12-02），即
+   * **本开关单独打开是负收益**——补挂进来的匹配里混着错挂，把点位置拖偏的
+   * 量超过了多一条约束赚回来的量。留着这个开关是因为它是「深度直建点能不能
+   * 进 BA」的唯一入口，配合更严的补挂门槛（`attachDepthMismatchMeters` 收紧 /
+   * `nnRatio` 收紧 / `searchRadiusPixels` 下调）才可能转正。
+   * 默认关保证既有序列行为不变（R-034）。
+   */
+  bool attachDepthPointObservations = false;
+  /**
+   * 补挂观测时的深度一致性门槛（米）。
+   *
+   * 伙伴帧在该特征处的实测深度反投影出的三维点，与本条地图点的距离必须
+   * 小于此值，否则判为「描述子撞上了邻近的另一个物理点」并跳过。取 0.05
+   * 与 `LocalFuseConfig::maxDepthMismatchMeters` 同口径——融合路径已经证明
+   * 这个量级能拦住 desk 场景里的错挂。设为 0 或负数表示不做深度校验（不推荐：
+   * 实测那样 ATE 会到 51.3 mm）。
+   */
+  double attachDepthMismatchMeters = 0.05;
   /// 三角化与几何校验参数。
   TriangulationConfig triangulation;
 };
@@ -109,6 +136,13 @@ struct TriangulationSummary {
   std::size_t skippedAlreadyMapped = 0;
   /// 其中有多少个是「实测深度直建」的（其余靠三角化）。
   std::size_t createdFromDepth = 0;
+  /// 走了「深度直建后补挂伙伴观测」这条路的点数（等于尝试补挂的次数）。
+  std::size_t depthPointsWithPartner = 0;
+  /// 补挂的伙伴观测总数。除以 depthPointsWithPartner 就是补挂的成功率。
+  ///
+  /// 这个比值是判断 `attachDepthPointObservations` 该不该开的直接依据：
+  /// 成功率低说明搜索半径或 Hamming 门槛过严，补挂出去的多半是错挂。
+  std::size_t depthPartnerObservations = 0;
 };
 
 /**

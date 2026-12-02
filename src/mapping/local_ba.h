@@ -35,6 +35,23 @@ struct LocalBaConfig {
   /// 一个地图点至少在窗口里被观测几次才参与优化。
   /// 少于 2 次时点沿视线方向没有约束，自由位姿能把它推到任意深度。
   std::size_t minObservationsPerPoint = 2;
+  /**
+   * @brief 允许「只被观测到 1 次、但那一帧有实测深度」的点进入局部 BA。
+   *
+   * 上面那条「少于 2 次时点沿视线方向没有约束」的前提是**只有重投影**。
+   * 一旦开了 `OptimizerConfig::depthSigmaMeters`，`DepthXyzEdge` 会把点沿视线
+   * 钉在实测深度上——重投影管横向、深度边管纵向，单观测点在两个方向上都受约束，
+   * 前提就不再成立。
+   *
+   * 为什么需要：fr2_desk 实测 55.9% 的地图点只有一条观测，这些点的重投影残差
+   * RMS 8.32 px、占全图残差能量的 45.8%，而它们**从来没进过任何 BA**。
+   * `globalBaMinObservations` 从 4 降到 2 只让地图 RMS 从 5.79 掉到 3.95 px、
+   * ATE 动 0.4 mm，就是因为这批点一直不在优化范围里。
+   *
+   * 默认关闭：它改变的是「哪些点参与优化」这一根本约定（R-034），必须单独
+   * A/B。打开时 `minObservationsPerPoint` 必须取 1，由校验函数保证。
+   */
+  bool allowSingleObservationPoints = false;
   /// 是否把窗口里最新的关键帧钉住（即 adjustLocalMap 的第一个参数）。
   ///
   /// 默认必须开。本项目的局部 BA 只用重投影残差，地图点没有深度先验，于是

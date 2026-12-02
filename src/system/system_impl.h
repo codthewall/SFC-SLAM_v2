@@ -23,6 +23,7 @@
 
 #include "camera/camera.h"
 #include "features/feature_extractor.h"
+#include "features/line_extractor.h"
 #include "io/settings.h"
 #include "map/map.h"
 #include "mapping/local_mapper.h"
@@ -58,6 +59,41 @@ struct System::Impl {
   ModuleConfigs configs;
   std::shared_ptr<const camera::Camera> camera;
   std::shared_ptr<const features::FeatureExtractor> extractor;
+  /**
+   * @brief 线段提取器（LINE-1）；线段通道关闭时为空指针。
+   *
+   * 单独一条通道：LSD 每帧约 29 ms，是点法提取（16 ms）的 1.8 倍，因此默认不
+   * 构造——关掉时连对象都不存在，没有任何运行期开销（连 `enabled` 判断都省了）。
+   */
+  std::unique_ptr<features::LineExtractor> lineExtractor;
+  /**
+   * @brief 上一帧的线段（当前帧作为「当前线段」送进跟踪器用，插帧后转存进关键帧）。
+   *
+   * 必须在 Impl 上而不是 trackFrame 的局部变量里：跟踪时用的是**当前帧**线段，
+   * 而插帧发生在 `afterTracking` 之后，两个函数之间只能靠成员传递。
+   */
+  features::LineFeatures currentLines;
+  /**
+   * @brief 线通道的累计统计（只在通道启用时被累加，关闭时恒为 0）。
+   *
+   * 为什么必须单独统计：线精化的结果只在「内点数不下降」时才采纳，采纳率是
+   * 判断这条通道到底有没有起作用的第一手证据。只看 ATE 是分辨不出来的——
+   * 全部没触发和触发了但没收益，在 ATE 上是同一个数字。
+   */
+  struct LineChannelStats {
+    std::size_t frames = 0;            ///< 走线通道的帧数（通道启用且两侧输入非空）
+    std::size_t matched = 0;           ///< 配对成功的线段总数
+    std::size_t worthRefining = 0;     ///< 配对数达到 minLines、真的跑了精化的帧数
+    std::size_t refined = 0;           ///< 精化结果被采纳的帧数
+    std::size_t skippedProjection = 0; ///< 投影出图的参考线段总数
+    std::size_t rejectedDirection = 0; ///< 方向门否决总数
+    std::size_t rejectedDistance = 0;  ///< 端点距离门否决总数
+    /// 精化前后线方向代价之和（像素²）：前者应大于后者，否则 LM 根本没在降。
+    double initialCost = 0.0;
+    double finalCost = 0.0;
+    /// 精化带来的点法内点数变化之和：负值说明线精化在损害点法一致性。
+    long long inlierDelta = 0;
+  } lineStats;
   std::unique_ptr<io::FrameSource> frameSource;
   std::shared_ptr<const optimization::Optimizer> optimizer;
   map::Map map;
@@ -83,6 +119,26 @@ struct System::Impl {
   bool initialized = false;
   bool sourceOpenAttempted = false;
   int framesSinceLastKeyFrame = 0;
+  /**
+   * 上一帧视差闸门的开合状态（滞回用，见 KeyFrameDecisionConfig::
+   * parallaxHysteresisDeg）。带宽为 0 时它不参与判定，值也无意义。
+   *
+   * 初值 true：第一帧还没有历史，按「开着」处理——与不启用滞回时的行为一致
+   * （那时只按当前视差比较，没有历史可言）。
+   */
+  bool parallaxGateOpen = true;
+  /**
+   * 上一帧「跟踪变弱」的结论（c2 滞回用，见 KeyFrameDecisionConfig::
+   * trackedRatioHysteresis）。带宽为 0 时不参与判定。
+   *
+   * 注意方向：c2 里「变弱」是插入的理由，所以初值 false 表示「上一帧不弱」。
+   */
+  bool trackingWeak = false;
+  /**
+   * 上一帧「内点质量达标」的结论（c3 滞回用）。带宽为 0 时不参与判定。
+   * 初值 true：第一帧没有历史，按「质量没问题」处理。
+   */
+  bool inlierQualityOk = true;
   std::size_t framesProcessed = 0;
   std::size_t framesTracked = 0;
   std::size_t framesFailed = 0;

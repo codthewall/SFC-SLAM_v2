@@ -8,7 +8,9 @@ param(
   [string]$Out = "results/fig_result.png",
   [string]$Caption = "SFC-SLAM_v2 - TUM fr1_desk2, current result",
   [string]$Subtitle = "633 frames, Release build, default config, 2026-11-30 (tag v0.4-round4)",
-  [string]$Log = ""
+  [string]$Log = "",
+  [int]$KeyFrames = 0,
+  [int]$MapPoints = 0
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
@@ -57,6 +59,13 @@ if ($Log -and (Test-Path $Log)) {
 $stageTotal = 0.0
 foreach ($s in $stages) { $stageTotal += $s.V }
 
+# Keyframe / map-point counts are passed in from the shell: the only place they
+# exist is the Chinese log line at shutdown, and this script is ASCII-only on
+# purpose (PowerShell 5.1 decodes BOM-less UTF-8 as ANSI, so a Chinese regex
+# here would silently never match).
+if (-not $KeyFrames) { $KeyFrames = 0 }
+if (-not $MapPoints) { $MapPoints = 0 }
+
 $W = 1600; $H = 930
 $bmp = New-Object System.Drawing.Bitmap($W, $H)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -82,12 +91,15 @@ $g.DrawString($Caption, $fontTitle, $brushTitle, 34, 20)
 $g.DrawString($Subtitle, $fontSub, $brushText, 36, 56)
 
 # ---- metric cards ----
+# Every card value is derived from the data. This one script draws both fr1
+# (633 frames) and fr2 (2940 frames); a hard-coded number would print the other
+# sequence's frame count and wall time on this sequence's figure.
 $cards = @(
-  @{ L = "ATE RMSE"; V = ("{0:N1} mm" -f $summary.ateRmseMm); S = "was 71.2 mm, target 60" },
-  @{ L = "ATE median / max"; V = ("{0:N1} / {1:N1}" -f $summary.ateMedianMm, $summary.ateMaxMm); S = "mm, 632 associated" },
-  @{ L = "tracked frames"; V = "633 / 633"; S = "relocalization recovers LOST" },
-  @{ L = "keyframes / points"; V = "105 / 54.9k"; S = "was 115 / 58.8k" },
-  @{ L = "run time"; V = "45.7 s"; S = "13.8 fps end to end" }
+  @{ L = "ATE RMSE"; V = ("{0:N1} mm" -f $summary.ateRmseMm); S = ("over {0:N0} associated frames" -f $summary.associated) },
+  @{ L = "ATE median / max"; V = ("{0:N1} / {1:N1}" -f $summary.ateMedianMm, $summary.ateMaxMm); S = "mm, per-frame" },
+  @{ L = "frames"; V = ("{0:N0} / {1:N0}" -f $summary.associated, $summary.totalFrames); S = "associated / total" },
+  @{ L = "keyframes / points"; V = ("{0:N0} / {1:N0}" -f $KeyFrames, $MapPoints); S = "final map size" },
+  @{ L = "run time"; V = ("{0:N1} s" -f $stageTotal); S = ("{0:N1} fps end to end" -f ($summary.totalFrames / $stageTotal)) }
 )
 $cx = 60
 $cy = 78
@@ -174,7 +186,7 @@ $g.DrawString(("median {0:N1} mm" -f $summary.ateMedianMm), $fontSmall, $brushTe
 # ---- panel C: stage breakdown ----
 $cx3 = 990; $cy3 = 480; $cw3 = 550; $ch3 = 360
 $g.DrawRectangle($penFrame, $cx3, $cy3, $cw3, $ch3)
-$g.DrawString("C - where the 45.7 s went (633 frames)", $fontPanel, $brushTitle, ($cx3 + 14), ($cy3 + 10))
+$g.DrawString(("C - where the {0:N1} s went ({1:N0} frames)" -f $stageTotal, $summary.totalFrames), $fontPanel, $brushTitle, ($cx3 + 14), ($cy3 + 10))
 $barX = $cx3 + 106; $barW = $cw3 - 150
 $rowY = $cy3 + 46
 $rowH = 26
@@ -200,11 +212,11 @@ foreach ($s in $stages) {
   $rowY += $rowH
   $idx += 1
 }
-$g.DrawString(("per frame {0:N1} ms  =  {1:N1} fps" -f ($stageTotal * 1000 / 633), (633 / $stageTotal)), $fontSub, $brushText, ($cx3 + 14), ($rowY + 6))
+$g.DrawString(("per frame {0:N1} ms  =  {1:N1} fps" -f ($stageTotal * 1000 / $summary.totalFrames), ($summary.totalFrames / $stageTotal)), $fontSub, $brushText, ($cx3 + 14), ($rowY + 6))
 
 # ---- footer ----
-$footer1 = "ATE {0:N2} mm RMSE / {1:N2} mm median over {2:N0} associated frames; RPE translation 13.2 mm, rotation 0.59 deg; path length {3:N2} m vs GT {4:N2} m" -f $summary.ateRmseMm, $summary.ateMedianMm, $summary.associated, $summary.pathEstM, $summary.pathGtM
-$footer2 = "Horn quaternion alignment on associated samples, scale not estimated (TUM convention). Data: build/plot_cmp_views.csv, timings from results/probe633_final_b.log"
+$footer1 = "ATE {0:N2} mm RMSE / {1:N2} mm median over {2:N0} of {5:N0} frames; path length {3:N2} m vs GT {4:N2} m" -f $summary.ateRmseMm, $summary.ateMedianMm, $summary.associated, $summary.pathEstM, $summary.pathGtM, $summary.totalFrames
+$footer2 = "aligned by polar decomposition on associated samples (|dt| <= 0.02 s), scale not estimated (TUM convention). Stage timings parsed from the -Log file."
 $g.DrawString($footer1, $fontSub, $brushText, 62, 856)
 $g.DrawString($footer2, $fontSmall, $brushMuted, 62, 884)
 

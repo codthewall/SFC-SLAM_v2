@@ -19,14 +19,16 @@ TEST(StageTimings, TotalIncludesEveryStage) {
   StageTimings timings;
   timings.ioMillis = 1.0;
   timings.extractMillis = 2.0;
-  timings.trackMillis = 3.0;
-  timings.fuseMillis = 4.0;
-  timings.triangulateMillis = 5.0;
-  timings.baMillis = 6.0;
-  timings.cullMillis = 7.0;
+  timings.lineMillis = 3.0;
+  timings.trackMillis = 4.0;
+  timings.fuseMillis = 5.0;
+  timings.triangulateMillis = 6.0;
+  timings.baMillis = 7.0;
+  timings.cullMillis = 8.0;
+  timings.loopMillis = 9.0;
 
   // 少算任何一段都会让「没埋点的时间」被低估，分段占比随之失真。
-  EXPECT_DOUBLE_EQ(timings.totalMillis(), 28.0);
+  EXPECT_DOUBLE_EQ(timings.totalMillis(), 45.0);
 }
 
 TEST(StageTimings, EmptyTimingsSumToZero) {

@@ -110,6 +110,19 @@ Tracking:
   # 局部地图候选规模（可选，缺省 10）：跟踪时把参考帧之外多少个共视邻居的点
   # 一起投影。0 表示只用参考帧自己的点（实测 desk2 上 0/10/40 对 ATE 无差异）。
   localMapKeyFrames: 10
+  # 线段通道（LINE-1）。默认关闭：LSD 每帧 28.9 ms（点法提取 16 ms），
+  # 且线精化是新增通道，必须先有本序列的 A/B 数字才谈默认值（R-034）。
+  # 判据依据 sfc_probe_lines 实测（fr2_desk 40 帧采样）：
+  # 每帧 72–87 条线、跨帧匹配率 58–65%、匹配距离 p50 1.15–1.50 cm。
+  lineChannelEnabled: false
+  # 最短线段（像素）：短于 30 的方向估计噪声压不住端点抖动。
+  lineMinLengthPixels: 30.0
+  # 每帧最多保留的线段数（按长度降序截断）。
+  lineMaxSegments: 80
+  # 线精化所需的最少配对线段数：少于 4 条时 6 自由度沿无约束方向几乎奇异。
+  lineRefinementMinLines: 4
+  # 线方向残差的 Huber 阈值（像素），与 pnpReprojectionError 同量级。
+  lineHuberDeltaPixels: 3.0
   # 常速软先验（可选，缺省 true）：motion-only BA 里给「预测位姿」加一条 σ 很松的
   # 位姿先验，只压逐帧抖动、不改变收敛点。实测 desk2 静止帧的估计步长有 12 mm
   # （真值 2 mm），把它拴住才能让慢速运动不被淹没。σ 越大越松，0 会按非法配置拒绝。
@@ -134,6 +147,11 @@ LocalMapping:
   # 局部 BA 挪到后台线程：前端快 30%，最大误差更小，但写回比求解晚一两帧。
   # 要逐帧严格同步（对拍、复现问题）时设为 false。
   asyncLocalBa: false
+  # 让「只被观测 1 次、但那一帧有实测深度」的点也进局部 BA。
+  # 默认的 minObservationsPerPoint=2 把它们全挡在门外，而 fr2_desk 实测 55.9%
+  # 的地图点只有一条观测（重投影残差 RMS 8.32 px、占全图残差能量 45.8%）。
+  # 打开后门槛强制为 1，纵向自由度由 DepthXyzEdge 钉在实测深度上。
+  baAllowSingleObservationPoints: false
 
 # ---------------------------------------------------------------------------
 # 优化后端
@@ -173,6 +191,12 @@ Optimization:
   # 只留 localBa → 只开局部 BA；三个一起关掉闭环 → no_loop。见交接 §14.20。
   localBaEnabled: true
   globalBaEnabled: true
+  # 全局 BA 收点的最低观测次数。T1 前端残差归因（交接 §15）实测：全图 218412 条
+  # 观测里 obs<4 的三个桶合计 46.6%，却占重投影残差平方和的 96.1%（RMS 8.30–8.34 px）；
+  # obs>=4 的 116600 条 RMS 只有 1.550 px——而 116600 正是本键取 4 时全局 BA 装配的
+  # 观测数，全图 86722 点只有 15200 点（17.5%）进得了全局 BA。默认 4 保持历史行为，
+  # 降到 2 或 3 是本轮要量的实验。
+  globalBaMinObservations: 4
   verbose: false
 
 # ---------------------------------------------------------------------------

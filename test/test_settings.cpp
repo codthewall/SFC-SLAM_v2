@@ -475,5 +475,48 @@ TEST(Settings, RejectsNonPositiveConfirmationAttempts) {
   EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
 }
 
+
+// ---------- 精度诊断开关（Diagnostics 段整段可选） ----------
+
+TEST(Settings, DiagnosticsDefaultsToAllOff) {  // 整段缺失时必须是全关、4 px、8x6，否则老配置会平白多出一段遍历开销。
+  const Settings settings = loadOk(kValidConfig);
+  EXPECT_FALSE(settings.diagnostics.frontendResiduals);
+  EXPECT_DOUBLE_EQ(settings.diagnostics.inlierThresholdPixels, 4.0);
+  EXPECT_EQ(settings.diagnostics.gridColumns, 8);
+  EXPECT_EQ(settings.diagnostics.gridRows, 6);
+}
+
+TEST(Settings, LoadsDiagnosticsSection) {
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "Output:",
+                  "Diagnostics:\n  frontendResiduals: true\n  inlierThresholdPixels: 2.5\n"
+                  "  gridColumns: 4\n  gridRows: 3\nOutput:");
+  const Settings settings = loadOk(injected);
+  EXPECT_TRUE(settings.diagnostics.frontendResiduals);
+  EXPECT_DOUBLE_EQ(settings.diagnostics.inlierThresholdPixels, 2.5);
+  EXPECT_EQ(settings.diagnostics.gridColumns, 4);
+  EXPECT_EQ(settings.diagnostics.gridRows, 3);
+}
+
+TEST(Settings, RejectsNonPositiveDiagnosticsThreshold) {
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "Output:",
+                  "Diagnostics:\n  frontendResiduals: true\n  inlierThresholdPixels: 0.0\nOutput:");
+  const SettingsErrors errors = loadErr(injected);
+  const SettingsError* error = findError(errors, "Diagnostics.inlierThresholdPixels");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
+TEST(Settings, RejectsZeroDiagnosticsGridColumns) {
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "Output:",
+                  "Diagnostics:\n  frontendResiduals: true\n  gridColumns: 0\nOutput:");
+  const SettingsErrors errors = loadErr(injected);
+  const SettingsError* error = findError(errors, "Diagnostics.gridColumns");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
 }  // namespace
 }  // namespace sfc_slam::io

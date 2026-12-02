@@ -24,6 +24,27 @@ namespace sfc_slam::map {
 class KeyFrame;
 
 /**
+ * @brief 地图点的建点来源。
+ *
+ * 记这个字段的唯一理由是事后归因：同样一条重投影残差，来自「实测深度反投影」
+ * 与来自「两帧三角化」的成因完全不同——前者只受深度噪声与位姿影响，后者还叠着
+ * 匹配误差与基线的几何稳定性。不记来源时两者在统计里混成一坨，改哪一端都只能
+ * 靠猜（交接文档 T1 就是要回答这个问题）。
+ *
+ * `kUnknown` 是默认值，供不关心来源的调用方与旧测试沿用。
+ */
+enum class MapPointSource {
+  /// 未标注（测试构造或第三方代码直接建点）。
+  kUnknown,
+  /// 首帧初始化时按实测深度反投影建的点。
+  kInitialization,
+  /// 局部建图按新关键帧的实测深度直接反投影建的点（只有一条观测）。
+  kMeasuredDepth,
+  /// 局部建图用两帧匹配三角化建的点（通常有两条观测）。
+  kTriangulation,
+};
+
+/**
  * @brief 一个地图点在某个关键帧中的观测记录。
  *
  * 目前只承载「在那帧的哪个特征上被看到」。像素坐标与金字塔层不在此重复存
@@ -96,6 +117,12 @@ class MapPoint {
   /// 标记剔除。真正从 Map 中摘除由 Map::removeMapPoint 负责。
   void setBad() { mBad = true; }
 
+  /// 建点来源（默认 `kUnknown`，由建点方在建点时标注）。
+  [[nodiscard]] MapPointSource source() const { return mSource; }
+
+  /// 标注建点来源。只应在建点后紧接着标一次，不用于后期改写。
+  void setSource(MapPointSource source) { mSource = source; }
+
  private:
   // 观测关系的唯一修改入口是 Map，保证 Map 的版本号能覆盖所有结构变化。
   friend class Map;
@@ -111,6 +138,8 @@ class MapPoint {
   std::map<const KeyFrame*, Observation> mObservations;
   /// 参与位置平均的深度样本数；构造时置 1，把初始位置本身算作第一个样本。
   std::uint32_t mDepthObservationCount = 1;
+  /// 建点来源；建点方标注，默认未知。
+  MapPointSource mSource = MapPointSource::kUnknown;
   bool mBad = false;
 };
 

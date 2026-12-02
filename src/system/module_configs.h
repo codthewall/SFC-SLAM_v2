@@ -20,6 +20,7 @@
 
 #include "camera/camera.h"
 #include "features/feature_extractor.h"
+#include "features/line_extractor.h"
 #include "features/orb_extractor.h"
 #include "io/frame_source.h"
 #include "io/settings.h"
@@ -123,6 +124,20 @@ struct ModuleConfigs {
 [[nodiscard]] std::shared_ptr<const features::FeatureExtractor> makeExtractor(
     const std::shared_ptr<const features::FeatureExtractor>& injected,
     const camera::Camera& camera, const features::OrbExtractorConfig& config);
+
+/**
+ * @brief 按配置创建线段提取器；线段通道关闭时返回空指针。
+ *
+ * 返回空指针而不是「一个 enabled=false 的提取器」：关掉的通道连对象都不该存在，
+ * 调用方每次走到线通道分支时都省掉一次 `enabled` 判断，也不会误把空结果当成
+ * 「这一帧没有线段」。
+ *
+ * @param settings 全量配置（只读取 `tracking` 段的线段字段）。
+ * @param camera 相机模型（端点去畸变要用）。
+ * @return 启用时返回提取器，关闭时返回 nullptr。
+ */
+[[nodiscard]] std::unique_ptr<features::LineExtractor> makeLineExtractor(
+    const io::Settings& settings, const camera::Camera& camera);
 
 /**
  * @brief 把 `settings.optimization` 投影成优化器/位姿图共用的求解参数。

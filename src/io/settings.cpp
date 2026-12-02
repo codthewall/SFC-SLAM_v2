@@ -291,9 +291,30 @@ TrackingSettings readTracking(Reader& reader) {
   // 视差闸门是后加的调参项，用可选读取：旧配置缺这一项时取默认 2.0。
   tracking.keyFrameMinParallaxDeg = reader.optional<double>(
       section, prefix, "keyFrameMinParallaxDeg", tracking.keyFrameMinParallaxDeg);
+  // 视差闸门的滞回带宽：同样是后加的可选项，缺省 0 = 关闭滞回（行为与旧版一致）。
+  tracking.keyFrameParallaxHysteresisDeg = reader.optional<double>(
+      section, prefix, "keyFrameParallaxHysteresisDeg", tracking.keyFrameParallaxHysteresisDeg);
+  // c2 / c3 的滞回带宽：同一批可选项，缺省 0 = 关闭。
+  tracking.keyFrameTrackedRatioHysteresis = reader.optional<double>(
+      section, prefix, "keyFrameTrackedRatioHysteresis", tracking.keyFrameTrackedRatioHysteresis);
+  tracking.keyFrameInlierRatioHysteresis = reader.optional<double>(
+      section, prefix, "keyFrameInlierRatioHysteresis", tracking.keyFrameInlierRatioHysteresis);
   // 局部地图规模同属后加的调参项，同样可选读取。
   tracking.localMapKeyFrames =
       reader.optional<int>(section, prefix, "localMapKeyFrames", tracking.localMapKeyFrames);
+  // 线段通道：整条新通道，缺省全关，旧配置不受影响（R-034）。
+  tracking.lineChannelEnabled =
+      reader.optional<bool>(section, prefix, "lineChannelEnabled", tracking.lineChannelEnabled);
+  tracking.lineMinLengthPixels = reader.optional<double>(section, prefix, "lineMinLengthPixels",
+                                                         tracking.lineMinLengthPixels);
+  tracking.lineMaxSegments =
+      reader.optional<int>(section, prefix, "lineMaxSegments", tracking.lineMaxSegments);
+  tracking.lineRefinementMinLines = reader.optional<int>(
+      section, prefix, "lineRefinementMinLines", tracking.lineRefinementMinLines);
+  tracking.lineHuberDeltaPixels = reader.optional<double>(section, prefix, "lineHuberDeltaPixels",
+                                                         tracking.lineHuberDeltaPixels);
+  tracking.lineWeightScale =
+      reader.optional<double>(section, prefix, "lineWeightScale", tracking.lineWeightScale);
   // 常速软先验同样是后加的调参项：旧配置缺这三项时取默认（开启、σ 3 cm / 1°）。
   tracking.motionPriorEnabled =
       reader.optional<bool>(section, prefix, "motionPriorEnabled", tracking.motionPriorEnabled);
@@ -334,8 +355,22 @@ TrackingSettings readTracking(Reader& reader) {
   checkIntAtLeast(reader, prefix + ".keyFrameMinInlierCount", tracking.keyFrameMinInlierCount, 4);
   checkDoubleAtLeast(reader, prefix + ".keyFrameMinParallaxDeg", tracking.keyFrameMinParallaxDeg,
                      0.0);
+  // 滞回带宽 0 合法（= 关闭）；负值会让带的下界高于上界，直接判非法。
+  checkDoubleAtLeast(reader, prefix + ".keyFrameParallaxHysteresisDeg",
+                     tracking.keyFrameParallaxHysteresisDeg, 0.0);
+  checkDoubleAtLeast(reader, prefix + ".keyFrameTrackedRatioHysteresis",
+                     tracking.keyFrameTrackedRatioHysteresis, 0.0);
+  checkDoubleAtLeast(reader, prefix + ".keyFrameInlierRatioHysteresis",
+                     tracking.keyFrameInlierRatioHysteresis, 0.0);
   // 0 合法：表示只用参考帧自己的点、不扩到共视邻居。
   checkIntAtLeast(reader, prefix + ".localMapKeyFrames", tracking.localMapKeyFrames, 0);
+  // 线段通道的校验：长度门槛必须为正（0 会让 LSD 把所有短线段都收进来），
+  // 上限与最少配对数为 0 时通道整体无意义，也一并拒绝。
+  checkDoubleAtLeast(reader, prefix + ".lineMinLengthPixels", tracking.lineMinLengthPixels, 1e-6);
+  checkIntAtLeast(reader, prefix + ".lineMaxSegments", tracking.lineMaxSegments, 0);
+  checkIntAtLeast(reader, prefix + ".lineRefinementMinLines", tracking.lineRefinementMinLines, 1);
+  checkDoubleAtLeast(reader, prefix + ".lineHuberDeltaPixels", tracking.lineHuberDeltaPixels, 1e-6);
+  checkDoubleAtLeast(reader, prefix + ".lineWeightScale", tracking.lineWeightScale, 1e-9);
   // σ 必须为正：0 会让先验信息矩阵取到 inf，LM 直接崩。
   checkDoubleAtLeast(reader, prefix + ".motionPriorTranslationSigmaMeters",
                      tracking.motionPriorTranslationSigmaMeters, 1e-6);
@@ -363,15 +398,29 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
       reader.require<bool>(section, prefix, "useMeasuredDepth", mapping.useMeasuredDepth);
   mapping.asyncLocalBa =
       reader.require<bool>(section, prefix, "asyncLocalBa", mapping.asyncLocalBa);
+  // 可选：缺省 false，行为与旧配置完全一致。
+  mapping.baAllowSingleObservationPoints = reader.optional<bool>(
+      section, prefix, "baAllowSingleObservationPoints", mapping.baAllowSingleObservationPoints);
   // 先落到 int 上校验再转 size_t：直接读进无符号字段会把 -1 变成天文数字。
   const int covisibleKeyFrames = reader.optional<int>(
       section, prefix, "maxCovisibleKeyFrames", static_cast<int>(mapping.maxCovisibleKeyFrames));
   checkIntAtLeast(reader, prefix + ".maxCovisibleKeyFrames", covisibleKeyFrames, 1);
   mapping.maxCovisibleKeyFrames = static_cast<std::size_t>(covisibleKeyFrames);
+  mapping.fuseSearchRadiusPixels = reader.optional<double>(section, prefix,
+                                                           "fuseSearchRadiusPixels",
+                                                           mapping.fuseSearchRadiusPixels);
+  mapping.attachDepthPointObservations =
+      reader.optional<bool>(section, prefix, "attachDepthPointObservations",
+                            mapping.attachDepthPointObservations);
+  mapping.attachDepthMismatchMeters =
+      reader.optional<double>(section, prefix, "attachDepthMismatchMeters",
+                              mapping.attachDepthMismatchMeters);
 
   checkDoubleAtLeast(reader, prefix + ".minParallaxDeg", mapping.minParallaxDeg, 0.0);
   checkDoubleAtLeast(reader, prefix + ".maxReprojectionError", mapping.maxReprojectionError, 1e-9);
   checkIntAtLeast(reader, prefix + ".minObservations", mapping.minObservations, 1);
+  checkDoubleAtLeast(reader, prefix + ".fuseSearchRadiusPixels", mapping.fuseSearchRadiusPixels,
+                     1e-9);
   checkRange(reader, prefix + ".redundantKeyFrameRatio", mapping.redundantKeyFrameRatio, 0.0,
              1.0 + 1e-12, "");
 
@@ -489,6 +538,10 @@ OptimizationSettings readOptimization(Reader& reader) {
       reader.optional<bool>(section, prefix, "localBaEnabled", optimization.localBaEnabled);
   optimization.globalBaEnabled =
       reader.optional<bool>(section, prefix, "globalBaEnabled", optimization.globalBaEnabled);
+  optimization.globalBaMinObservations = reader.optional<int>(
+      section, prefix, "globalBaMinObservations", optimization.globalBaMinObservations);
+  checkIntAtLeast(reader, prefix + ".globalBaMinObservations",
+                  optimization.globalBaMinObservations, 1);
   return optimization;
 }
 
@@ -550,6 +603,37 @@ OutputSettings readOutput(Reader& reader) {
   return output;
 }
 
+/// 读精度诊断段（整段可选，缺失时全部取默认 = 全关）。
+DiagnosticsSettings readDiagnostics(Reader& reader) {
+  DiagnosticsSettings diagnostics;
+  const YAML::Node section = reader.optionalSection("Diagnostics");
+  const std::string prefix = "Diagnostics";
+
+  // 全段 optional：诊断属于分析面，旧配置（以及所有历史探针）里没有这一段时
+  // 必须静默走默认值，否则一加开关就把既有基线探针全部打红。
+  diagnostics.frontendResiduals = reader.optional<bool>(section, prefix, "frontendResiduals",
+                                                        diagnostics.frontendResiduals);
+  diagnostics.inlierThresholdPixels = reader.optional<double>(
+      section, prefix, "inlierThresholdPixels", diagnostics.inlierThresholdPixels);
+  diagnostics.gridColumns =
+      reader.optional<int>(section, prefix, "gridColumns", diagnostics.gridColumns);
+  diagnostics.gridRows = reader.optional<int>(section, prefix, "gridRows", diagnostics.gridRows);
+  diagnostics.mapConnectivity =
+      reader.optional<bool>(section, prefix, "mapConnectivity", diagnostics.mapConnectivity);
+  diagnostics.longRangeKeyFrameGap = reader.optional<int>(
+      section, prefix, "longRangeKeyFrameGap", diagnostics.longRangeKeyFrameGap);
+  diagnostics.focalRefinement =
+      reader.optional<bool>(section, prefix, "focalRefinement", diagnostics.focalRefinement);
+
+  checkDoubleAtLeast(reader, prefix + ".inlierThresholdPixels", diagnostics.inlierThresholdPixels,
+                     1e-9);
+  checkIntAtLeast(reader, prefix + ".gridColumns", diagnostics.gridColumns, 1);
+  checkIntAtLeast(reader, prefix + ".gridRows", diagnostics.gridRows, 1);
+  checkIntAtLeast(reader, prefix + ".longRangeKeyFrameGap", diagnostics.longRangeKeyFrameGap, 1);
+
+  return diagnostics;
+}
+
 }  // namespace
 
 std::string SettingsError::describe() const {
@@ -600,6 +684,7 @@ SettingsResult loadSettings(const std::string& path) {
   settings.optimization = readOptimization(reader);
   settings.dataSource = readDataSource(reader);
   settings.output = readOutput(reader);
+  settings.diagnostics = readDiagnostics(reader);
 
   if (!errors.empty()) {
     return errors;

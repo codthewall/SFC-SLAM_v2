@@ -66,6 +66,14 @@ bool System::Impl::insertKeyFrame(const io::Frame& frame, const features::Featur
   }
   currentKeyFrame = created;
   framesSinceLastKeyFrame = 0;
+  // 线段通道：把本帧图像线段按本帧位姿与深度反投影成世界系三维线段，随关键帧
+  // 一起存下来，供后续帧做「线方向约束」。端点缺深度的线段整条丢弃（不在线上
+  // 插值找深度——那等于凭空造测量，见 features/world_line.h 的说明）。
+  // 通道关闭时 currentLines 恒为空，这里是一次对空 vector 的拷贝。
+  if (lineExtractor != nullptr) {
+    created->setWorldLines(
+        features::liftLinesToWorld(currentLines.segments, frame.depthMeters, *camera, pose));
+  }
   // 逐帧误差分析要靠这条日志把「哪些轨迹行是关键帧」对上；237 行 / 2940 帧，代价可忽略。
   spdlog::info("System: 新增关键帧 {} @ {:.3f} 秒（地图共 {} 帧）", created->id(), frame.timestamp,
                map.keyFrames().size());
@@ -126,10 +134,12 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
   }
   const mapping::CullingSummary& summary = std::get<mapping::CullingSummary>(culled);
   runLoopClosure(keyFrame);
-  spdlog::debug("System: 关键帧 {} 局部建图完成，融合 {} 观测，新增点 {}（深度直建 {}），"
+  spdlog::debug("System: 关键帧 {} 局部建图完成，融合 {} 观测，新增点 {}（深度直建 {}，"
+                "补挂 {} 条 / {} 点），"
                 "摘点 {}，摘帧 {}，本帧观测 {}，共视邻居 {}",
                 keyFrame.id(), fused.addedObservations, triangulated.created.size(),
-                triangulated.createdFromDepth, summary.removedMapPointIds.size(),
+                triangulated.createdFromDepth, triangulated.depthPartnerObservations,
+                triangulated.depthPointsWithPartner, summary.removedMapPointIds.size(),
                 summary.removedKeyFrameIds.size(), keyFrame.observationCount(),
                 map.bestCovisibilityKeyFrames(&keyFrame, 8).size());
 }

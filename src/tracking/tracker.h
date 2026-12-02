@@ -31,6 +31,8 @@
 #include <Eigen/Core>
 
 #include "features/feature_extractor.h"
+#include "features/line_extractor.h"
+#include "features/world_line.h"
 #include "map/key_frame.h"
 #include "map/map_point.h"
 #include "optimization/optimizer.h"
@@ -156,6 +158,33 @@ struct TrackerConfig {
   double motionPriorTranslationSigmaMeters = 0.03;
   /// 先验的旋转 1σ（度）。
   double motionPriorRotationSigmaDeg = 1.0;
+  /**
+   * @brief 是否在 motion-only BA 之后再用线段方向做一次位姿精化（LINE-1，默认关闭）。
+   *
+   * 为什么单独一条通道：点法在弱纹理面（白墙、桌面）上没有约束，而线段方向
+   * 不受端点深度影响——端点深度错 5% 只让线缩短、方向不变——所以线方向残差
+   * 本质是**纯旋转约束**，正好补在点法退化处。T1 分桶实测 `obs=1` 的点占
+   * 残差能量 45.8%、RMS 8.32 px，那些点大多长在这种面上。
+   *
+   * 为什么默认关（R-034）：这是一条新增通道，必须先有本序列的 A/B 数字才谈默认值。
+   * 前置条件由调用方保证——`TrackInput::referenceLines` 与 `currentSegments` 同时
+   * 非空，且参考帧确实有世界系线段。
+   */
+  bool lineRefinementEnabled = false;
+  /// 线精化后必须至少还有这么多条线参与，否则放弃精化（少于 4 条时 6 自由度无约束力）。
+  std::size_t lineRefinementMinLines = 4;
+  /// 线方向残差的 Huber 阈值（像素）。与 `pnpReprojectionError` 同量级取 3.0。
+  double lineHuberDeltaPixels = 3.0;
+  /**
+   * @brief 线约束相对点约束的整体权重缩放（默认 0.25）。
+   *
+   * 为什么要缩放：线端点来自参考帧深度反投影，深度通道整体偏 3.8% 时 2 m 处
+   * 端点偏 7.6 cm。实测不缩放（权重 1.0）时点法内点仍掉 8.3 个/帧、ATE 从
+   * 32.46 恶化到 41.48 mm；线约束的信噪比确实低于点约束，就得在权重里承认。
+   */
+  double lineWeightScale = 0.25;
+  /// 线精化最多迭代次数。
+  int lineRefinementIterations = 10;
 };
 
 /// 一条被投影匹配上的对应：世界点 + 当前帧特征索引 + 当前帧像素。
@@ -207,6 +236,19 @@ struct TrackInput {
    * 只借用不持有：帧由上层（System）持有，跟踪器是无状态纯函数。
    */
   const cv::Mat* depthMeters = nullptr;
+  /**
+   * @brief 参考关键帧的世界系线段（借用，可为空）。
+   *
+   * 为空或 `currentSegments` 为空时线通道整条跳过，行为与没有这条通道时逐位相同。
+   */
+  const std::vector<features::WorldLine>* referenceLines = nullptr;
+  /**
+   * @brief 当前帧提取到的图像线段（借用，可为空）。
+   *
+   * 与 `referenceLines` 配对使用：前者是世界系三维线段，后者是当前帧的二维线段，
+   * 由 `matchLines` 按投影距离与方向配对后转成方向残差。
+   */
+  const std::vector<features::LineSegment>* currentSegments = nullptr;
 };
 
 /// 跟踪成功后的产物。
@@ -251,6 +293,22 @@ struct TrackResult {
   std::size_t rejectedByDepth = 0;
   /// 是否成功执行了 motion-only BA。false 表示关闭或 BA 失败后回退到 PnP。
   bool refined = false;
+  /// 线通道参与精化的线段对数；0 表示线通道未启用或一条也没配上。
+  std::size_t lineMatches = 0;
+  /// 线通道里投影阶段被跳过的参考线段数（出图 / 在相机后方）。
+  std::size_t lineSkippedProjection = 0;
+  /// 线通道里被方向门否决的对数。
+  std::size_t lineRejectedDirection = 0;
+  /// 线通道里被端点距离门否决的对数。
+  std::size_t lineRejectedDistance = 0;
+  /// 是否真的采纳了线精化的结果（内点数没有下降）。
+  bool lineRefined = false;
+  /// 线精化的初始代价（线方向残差平方和，像素²）；未跑精化时 0。
+  double lineInitialCost = 0.0;
+  /// 线精化收敛后的代价；未跑精化时 0。
+  double lineFinalCost = 0.0;
+  /// 线精化后按同一阈值重算的点法内点数（采纳与否都记，用来判断「差多少」）。
+  std::size_t lineRefinedInliers = 0;
   /**
    * 当前帧相对参考关键帧的中位视差（度）。
    *

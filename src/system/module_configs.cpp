@@ -39,7 +39,9 @@ constexpr int kGlobalBaMinIterations = 100;
 /// 于是这些错配会以二次项主导整图的解。这里按「几个像素」换算成归一化值。
 /// 全局 BA 只收「被足够多关键帧看到」的点：观测只有 2~3 次的点没有冗余，
 /// 它们的位置基本由一两条观测决定，放进全局图只会把噪声顺着位姿传出去。
-constexpr std::size_t kGlobalBaMinObservations = 4;
+/// 默认值 4 已证明是本序列的上限取舍，见 io::OptimizationSettings::globalBaMinObservations；
+/// 这里的常量只作下限保护（1 次观测的点没有重投影约束，全局 BA 会直接拒绝）。
+constexpr std::size_t kMinimumGlobalBaObservations = 2;
 constexpr double kGlobalBaHuberPixels = 0.0;  // 0 = 跟随配置文件
 /// 全局 BA 的收敛阈值：离线一次，换精度不换实时性。
 constexpr double kGlobalBaConvergenceThreshold = 1e-5;
@@ -47,12 +49,7 @@ constexpr double kGlobalBaConvergenceThreshold = 1e-5;
 /// 观测也是合法的；只有观测数归零（唯一观测它的关键帧被剔除）才真的失去支撑。
 /// 与 BA 的门槛分开，是因为两者关心的事不同：BA 要「可优化的约束」，剔除要「还活着」。
 constexpr int kMinimumCullingObservations = 1;
-/// 局部融合的搜索半径（像素）。
-///
-/// 融合只靠几何、不比描述子，半径越大越容易把邻近的另一个点挂上来，而错挂之后
-/// BA 也纠不回来。80 帧快检取 4 与 8 对比过：RPE 平移 RMSE 0.011737 -> 0.011404
-/// （-2.8%）且旋转变差（0.5509° -> 0.5853°），半径不是杠杆，保守地留在 4。
-constexpr double kLocalFuseRadiusPixels = 4.0;
+// 融合半径已提为配置项 LocalMapping.fuseSearchRadiusPixels（R-034），这里不再留常量。
 /// 融合时实测深度与地图点位置的允许偏差（米）。超过它就只挂观测、不折平均：
 /// 最近邻可能落在相邻但不同的表面上（桌沿、屏幕边框这类深度断崖很常见）。
 constexpr double kLocalFuseDepthMismatchMeters = 0.05;
@@ -122,10 +119,22 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.keyFrameDecision.minInlierCount =
       static_cast<std::size_t>(settings.tracking.keyFrameMinInlierCount);
   configs.keyFrameDecision.minParallaxDeg = settings.tracking.keyFrameMinParallaxDeg;
+  configs.keyFrameDecision.parallaxHysteresisDeg =
+      settings.tracking.keyFrameParallaxHysteresisDeg;
+  configs.keyFrameDecision.trackedRatioHysteresis =
+      settings.tracking.keyFrameTrackedRatioHysteresis;
+  configs.keyFrameDecision.inlierRatioHysteresis =
+      settings.tracking.keyFrameInlierRatioHysteresis;
   configs.tracker.motionPriorEnabled = settings.tracking.motionPriorEnabled;
   configs.tracker.motionPriorTranslationSigmaMeters =
       settings.tracking.motionPriorTranslationSigmaMeters;
   configs.tracker.motionPriorRotationSigmaDeg = settings.tracking.motionPriorRotationSigmaDeg;
+  // 线段通道：开关与四个判据一起搬过去，缺一个都会让通道行为与配置不符。
+  configs.tracker.lineRefinementEnabled = settings.tracking.lineChannelEnabled;
+  configs.tracker.lineRefinementMinLines =
+      static_cast<std::size_t>(settings.tracking.lineRefinementMinLines);
+  configs.tracker.lineHuberDeltaPixels = settings.tracking.lineHuberDeltaPixels;
+  configs.tracker.lineWeightScale = settings.tracking.lineWeightScale;
 }
 
 /// 建图侧的配置（三角化、局部 BA、剔除）。
@@ -133,6 +142,9 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.localMapper.maxCovisibleKeyFrames = settings.localMapping.maxCovisibleKeyFrames;
   configs.localMapper.maxHammingDistance = settings.featureMatcher.maxHammingDistance;
   configs.localMapper.useMeasuredDepth = settings.localMapping.useMeasuredDepth;
+  configs.localMapper.attachDepthPointObservations =
+      settings.localMapping.attachDepthPointObservations;
+  configs.localMapper.attachDepthMismatchMeters = settings.localMapping.attachDepthMismatchMeters;
   configs.localMapper.triangulation.minParallaxDegrees = settings.localMapping.minParallaxDeg;
   configs.localMapper.triangulation.maxReprojectionErrorPixels =
       settings.localMapping.maxReprojectionError;
@@ -147,6 +159,11 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
       static_cast<std::size_t>(std::max(settings.localMapping.minObservations, kMinimumBaObservations));
   configs.localBa.maxCovisibleKeyFrames = settings.localMapping.maxCovisibleKeyFrames;
   configs.localBa.minObservationsPerPoint = baMinObservations;
+  // 单观测点放行：打开时门槛必须降到 1（validateLocalBaConfig 会强制这一点）。
+  configs.localBa.allowSingleObservationPoints = settings.localMapping.baAllowSingleObservationPoints;
+  if (configs.localBa.allowSingleObservationPoints) {
+    configs.localBa.minObservationsPerPoint = 1;
+  }
   // 局部 BA 的重力先验与全局 BA 共用 σ 与精修门：它们是同一条先验的同一套统计量，
   // 分开配只会让两处的「一致性」判据悄悄分叉。
   configs.localBa.gravityPriorEnabled = settings.optimization.localBaGravityPriorEnabled;
@@ -158,7 +175,7 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
       static_cast<std::size_t>(settings.optimization.localBaGravityContextKeyFrames);
 
   configs.localFuse.maxCovisibleKeyFrames = settings.localMapping.maxCovisibleKeyFrames;
-  configs.localFuse.searchRadiusPixels = kLocalFuseRadiusPixels;
+  configs.localFuse.searchRadiusPixels = settings.localMapping.fuseSearchRadiusPixels;
   configs.localFuse.minDepthMeters = settings.camera.depthMin;
   configs.localFuse.maxDepthMismatchMeters = kLocalFuseDepthMismatchMeters;
   configs.localFuse.foldMeasuredDepthIntoPointPosition = kFoldMeasuredDepthIntoPointPosition;
@@ -198,7 +215,9 @@ void fillLoopClosureConfigs(ModuleConfigs& configs, const io::Settings& settings
 /// 全局 BA 侧的配置：只有 1 次观测的点没有重投影约束，必须排除在外。
 void fillGlobalBaConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.globalBa.minKeyFrames = kGlobalBaMinKeyFrames;
-  configs.globalBa.minObservationsPerPoint = kGlobalBaMinObservations;
+  configs.globalBa.minObservationsPerPoint = static_cast<std::size_t>(
+      std::max(settings.optimization.globalBaMinObservations,
+               static_cast<int>(kMinimumGlobalBaObservations)));
   configs.globalBa.solver = makeOptimizerConfig(settings);
   configs.globalBa.gravityPriorEnabled = settings.optimization.gravityPriorEnabled;
   configs.globalBa.gravitySigmaDegrees = settings.optimization.gravitySigmaDegrees;
@@ -261,6 +280,18 @@ std::shared_ptr<const features::FeatureExtractor> makeExtractor(
     return injected;
   }
   return std::make_shared<features::OrbExtractor>(camera, config);
+}
+
+std::unique_ptr<features::LineExtractor> makeLineExtractor(const io::Settings& settings,
+                                                           const camera::Camera& camera) {
+  if (!settings.tracking.lineChannelEnabled) {
+    return nullptr;
+  }
+  features::LineExtractorConfig config;
+  config.enabled = true;
+  config.minLengthPixels = settings.tracking.lineMinLengthPixels;
+  config.maxSegments = static_cast<std::size_t>(settings.tracking.lineMaxSegments);
+  return std::make_unique<features::LineExtractor>(camera, config);
 }
 
 optimization::OptimizerConfig makeOptimizerConfig(const io::Settings& settings) {

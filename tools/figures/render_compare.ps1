@@ -254,8 +254,8 @@ for ($i = 0; $i -lt $hist.Count; $i++) {
 $g.DrawString("count", $fontSmall, $brushText, ($plotX3 - 52), ($plotY3 - 6))
 
 # ---- footer ----
-$footer1 = "associated {0} / 633 frames   |   ATE RMSE {1:N2} mm   median {2:N2} mm   p95 {3:N2} mm   max {4:N2} mm" -f $summary.associated, $summary.ateRmseMm, $summary.ateMedianMm, $summary.ateP95Mm, $summary.ateMaxMm
-$footer2 = "aligned with Horn quaternion method on associated samples, scale not estimated (TUM convention). evaluate: build/msvc/sfc_evaluate.exe --max-diff 0.02 --outlier 0.5"
+$footer1 = "associated {0} / {5} frames   |   ATE RMSE {1:N2} mm   median {2:N2} mm   p95 {3:N2} mm   max {4:N2} mm" -f $summary.associated, $summary.ateRmseMm, $summary.ateMedianMm, $summary.ateP95Mm, $summary.ateMaxMm, $summary.totalFrames
+$footer2 = "aligned by polar decomposition of the cross-covariance on associated samples (|dt| <= 0.02 s), scale not estimated (TUM convention). evaluate: build/msvc/sfc_evaluate.exe --max-diff 0.02 --outlier 0.5"
 $g.DrawString($footer1, $fontSub, $brushText, 62, 1150)
 $g.DrawString($footer2, $fontSmall, $brushMuted, 62, 1178)
 

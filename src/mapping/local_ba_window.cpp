@@ -61,17 +61,42 @@ std::vector<map::KeyFrame*> collectFixedFrames(map::Map& map, const Window& wind
   return fixedFrames;
 }
 
+/**
+ * @brief 窗口内每个点的观测计数，外加「是否存在实测深度」这一位。
+ *
+ * 后者只为 `allowSingleObservationPoints` 服务：单观测点在重投影上没有约束，
+ * 只有当那一帧在该像素确实测到了深度（BA 装配时会为它建 `DepthXyzEdge`），
+ * 它在视线方向上才被钉住。没有深度还放进去，等于给一个自由变量。
+ */
+struct Tally {
+  map::MapPoint* point = nullptr;
+  std::size_t count = 0;
+  bool hasMeasuredDepth = false;
+};
+
 void tallyObservations(const map::KeyFrame& frame, map::Map& map,
-                      std::map<std::uint64_t, std::pair<map::MapPoint*, std::size_t>>& tallies) {
+                       std::map<std::uint64_t, Tally>& tallies) {
+  const bool frameHasDepth = !frame.depthMeters().empty();
+  const features::Features& frameFeatures = frame.features();
   for (const map::MapPoint* observed : frame.observedMapPoints()) {
     if (observed == nullptr || observed->isBad()) {
       continue;
     }
-    std::pair<map::MapPoint*, std::size_t>& tally = tallies[observed->id()];
+    Tally& tally = tallies[observed->id()];
     // 观测列表给的是 const 指针，写回位置要可写指针；此刻地图还没动，
     // 按编号查回来的就是同一个对象。
-    tally.first = map.mapPoint(observed->id());
-    tally.second += 1;
+    tally.point = map.mapPoint(observed->id());
+    tally.count += 1;
+    if (tally.hasMeasuredDepth || !frameHasDepth) {
+      continue;
+    }
+    const std::optional<std::size_t> featureIndex = frame.featureIndexOf(observed);
+    if (!featureIndex.has_value() || *featureIndex >= frameFeatures.keyPoints.size()) {
+      continue;
+    }
+    const std::optional<double> measured =
+        detail::depthAtPixel(frame.depthMeters(), frameFeatures.keyPoints[*featureIndex].pixel);
+    tally.hasMeasuredDepth = measured.has_value();
   }
 }
 
@@ -193,6 +218,42 @@ void collectContextFrames(map::Map& map, map::KeyFrame& keyFrame, const LocalBaC
 
 }  // namespace
 
+std::vector<map::MapPoint*> collectPoints(map::Map& map, const Window& window,
+                                         const LocalBaConfig& config,
+                                         std::size_t& droppedUnderConstrained) {
+  std::map<std::uint64_t, Tally> tallies;
+  for (const map::KeyFrame* frame : window.freeFrames) {
+    tallyObservations(*frame, map, tallies);
+  }
+  for (const map::KeyFrame* frame : window.fixedFrames) {
+    tallyObservations(*frame, map, tallies);
+  }
+
+  // 单观测点放行的唯一理由是它有深度边兜底。少一条重投影就少一维约束，
+  // 所以「观测 2 次」这条线对没深度的点是硬的，不能因为开关打开就一起放宽。
+  const std::size_t requiredObservations =
+      config.allowSingleObservationPoints ? 1U : config.minObservationsPerPoint;
+
+  std::vector<map::MapPoint*> points;
+  droppedUnderConstrained = 0;
+  for (auto& [id, tally] : tallies) {
+    (void)id;
+    if (tally.point == nullptr) {
+      continue;
+    }
+    if (tally.count < requiredObservations) {
+      ++droppedUnderConstrained;
+      continue;
+    }
+    if (tally.count < config.minObservationsPerPoint && !tally.hasMeasuredDepth) {
+      ++droppedUnderConstrained;
+      continue;
+    }
+    points.push_back(tally.point);
+  }
+  return points;
+}
+
 OptimizationError makeError(optimization::OptimizationErrorCode code, std::string message) {
   OptimizationError error;
   error.code = code;
@@ -211,32 +272,6 @@ Window collectWindow(map::Map& map, map::KeyFrame& keyFrame, const LocalBaConfig
       collectFixedFrames(map, window, keyFrame.camera(), config.maxCovisibleKeyFrames);
   collectContextFrames(map, keyFrame, config, window);
   return window;
-}
-
-std::vector<map::MapPoint*> collectPoints(map::Map& map, const Window& window,
-                                         std::size_t minObservations,
-                                         std::size_t& droppedUnderConstrained) {
-  std::map<std::uint64_t, std::pair<map::MapPoint*, std::size_t>> tallies;
-  for (const map::KeyFrame* frame : window.freeFrames) {
-    tallyObservations(*frame, map, tallies);
-  }
-  for (const map::KeyFrame* frame : window.fixedFrames) {
-    tallyObservations(*frame, map, tallies);
-  }
-
-  std::vector<map::MapPoint*> points;
-  droppedUnderConstrained = 0;
-  for (const auto& entry : tallies) {
-    if (entry.second.first == nullptr) {
-      continue;
-    }
-    if (entry.second.second < minObservations) {
-      ++droppedUnderConstrained;
-      continue;
-    }
-    points.push_back(entry.second.first);
-  }
-  return points;
 }
 
 LocalBaSnapshot buildInput(const Window& window, const std::vector<map::MapPoint*>& points,

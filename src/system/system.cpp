@@ -19,6 +19,7 @@
 
 #include "io/trajectory_smoother.h"
 #include "io/trajectory_writer.h"
+#include "mapping/intrinsics_refinement.h"
 
 #include <spdlog/spdlog.h>
 
@@ -37,6 +38,8 @@
 #include "io/frame_source.h"
 #include "map/map.h"
 #include "optimization/optimizer.h"
+#include "system/frontend_residuals.h"
+#include "system/map_connectivity.h"
 #include "system/module_configs.h"
 #include "system/stage_timings.h"
 #include "system/system_impl.h"
@@ -65,6 +68,8 @@ System::Impl::Impl(io::Settings settingsIn, SystemDependencies dependencies)
       configs(makeModuleConfigs(settings)),
       camera(std::make_shared<camera::PinholeRgbdCamera>(configs.intrinsics)),
       extractor(makeExtractor(dependencies.extractor, *camera, settings.orbExtractor)),
+      // 线段通道关闭时这里是空指针，之后所有线通道分支都靠它短路。
+      lineExtractor(makeLineExtractor(settings, *camera)),
       frameSource(std::move(dependencies.frameSource)),
       optimizer(makeOptimizer(dependencies.optimizer, settings)),
       initializer(configs.initializer),
@@ -155,6 +160,16 @@ FrameReport System::trackRgbd(const io::Frame& frame) {
     return report;
   }
 
+  // 线段通道：显式判空指针。通道关闭时提取器根本不存在，这里连函数调用都没有。
+  // 不并进 extractMillis：LSD 是点法提取的 1.8 倍开销（实测 28.9 vs 16 ms），
+  // 混在一个桶里会让「extract 16 ms」这条既有观察失去对照意义。
+  if (mImpl->lineExtractor != nullptr) {
+    const ScopedStageTimer stage(mImpl->timings.lineMillis);
+    mImpl->currentLines = mImpl->lineExtractor->extract(frame.color);
+  } else {
+    mImpl->currentLines.segments.clear();
+  }
+
   if (!mImpl->initialized) {
     return mImpl->initializeFrame(frame, extracted);
   }
@@ -198,6 +213,19 @@ void System::shutdown() {
   // 也必须晚于所有帧处理（中途精化会让后续帧基于重排过的地图跟踪）。
   mImpl->runGlobalBundleAdjustment();
 
+  // 前端残差归因：必须在全局 BA 之后（残差要反映地图与位姿的最终自洽度），
+  // 且必须在轨迹平滑之前（平滑只动轨迹，不动地图，放在这里最省事）。
+  // 默认关闭：整图遍历是纯额外开销，开着会让所有历史探针的 wall time 平移。
+  runFrontendResidualDiagnostics();
+
+  // 连通性统计：和残差归因同一时点（全局 BA 之后、平滑之前）。分开是因为两者
+  // 回答的问题不同——残差说「地图有多自洽」，连通性说「地图能不能约束住漂移」。
+  runMapConnectivityDiagnostics();
+
+  // 焦距估计：同一时点（全局 BA 之后）。只报不写——内参是比点位置更全局的
+  // 自由度，放开前先量清楚偏多少，见 io/diagnostics_settings.h 的注释。
+  runFocalRefinement();
+
   // 轨迹级平滑：全局 BA 之后、落盘之前。只动位置、不动旋转，理由见
   // io/trajectory_smoother.h 头注释里的实测数据（BA 内加先验压不住 58% 的高频抖动）。
   if (mImpl->settings.output.smoothTrajectory && mImpl->trajectory.size() >= 3) {
@@ -229,13 +257,74 @@ void System::shutdown() {
     spdlog::info("System: 轨迹已写出 {} 行到 {}", written, mImpl->settings.output.trajectoryPath);
   }
   mImpl->timings.logSummary();
+  if (mImpl->lineExtractor != nullptr && mImpl->lineStats.frames > 0) {
+    spdlog::info("System: 线通道 {} 帧，配对 {} 条（均 {:.1f}），达门槛 {} 帧，采纳 {} 帧；"
+                 "投影出图 {}，方向拒 {}，距离拒 {}",
+                 mImpl->lineStats.frames, mImpl->lineStats.matched,
+                 static_cast<double>(mImpl->lineStats.matched) /
+                     static_cast<double>(mImpl->lineStats.frames),
+                 mImpl->lineStats.worthRefining, mImpl->lineStats.refined,
+                 mImpl->lineStats.skippedProjection, mImpl->lineStats.rejectedDirection,
+                 mImpl->lineStats.rejectedDistance);
+    if (mImpl->lineStats.worthRefining > 0) {
+      const double frames = static_cast<double>(mImpl->lineStats.worthRefining);
+      spdlog::info("System: 线精化代价 初始 {:.3f}e3 → 收敛 {:.3f}e3（每帧 {:.2f} → {:.2f}），"
+                   "点法内点变化合计 {}（均 {:+.3f}）",
+                   mImpl->lineStats.initialCost / 1.0e3, mImpl->lineStats.finalCost / 1.0e3,
+                   mImpl->lineStats.initialCost / frames, mImpl->lineStats.finalCost / frames,
+                   mImpl->lineStats.inlierDelta,
+                   static_cast<double>(mImpl->lineStats.inlierDelta) / frames);
+    }
+  }
   spdlog::info("SFC-SLAM_v2 已关闭：处理 {} 帧，跟踪成功 {} 帧，失败 {} 帧，地图 {} 关键帧 {} 点",
                mImpl->framesProcessed, mImpl->framesTracked, mImpl->framesFailed,
                mImpl->map.keyFrameCount(), mImpl->map.mapPointCount());
 }
 
-std::string System::version() const { return kVersion; }
+void System::runFrontendResidualDiagnostics() {
+  const io::DiagnosticsSettings& diagnostics = mImpl->settings.diagnostics;
+  if (!diagnostics.frontendResiduals) {
+    return;
+  }
+  FrontendResidualConfig config;
+  config.inlierThresholdPixels = diagnostics.inlierThresholdPixels;
+  config.gridColumns = diagnostics.gridColumns;
+  config.gridRows = diagnostics.gridRows;
+  const FrontendResidualReport report = collectFrontendResiduals(mImpl->map, config);
+  logFrontendResiduals(report);
+}
 
+void System::runFocalRefinement() {
+  const io::DiagnosticsSettings& diagnostics = mImpl->settings.diagnostics;
+  if (!diagnostics.focalRefinement) {
+    return;
+  }
+  mapping::FocalRefinementConfig config;
+  config.huberDeltaPixels = diagnostics.inlierThresholdPixels;
+  const std::optional<mapping::FocalRefinement> result =
+      mapping::refineFocalLength(*mImpl->camera, mImpl->map, config);
+  if (!result.has_value()) {
+    spdlog::info("System: 焦距估计跳过（观测不足或地图与内参完全自洽）");
+    return;
+  }
+  spdlog::info("System: 焦距估计 {} 条观测，缩放 fx×{:.6f} / fy×{:.6f}，"
+               "RMSE {:.4f} → {:.4f} px（迭代 {} 次）",
+               result->observations, result->focalScale, result->aspectScale,
+               result->initialRmsePixels, result->finalRmsePixels, result->iterations);
+}
+
+void System::runMapConnectivityDiagnostics() {
+  const io::DiagnosticsSettings& diagnostics = mImpl->settings.diagnostics;
+  if (!diagnostics.mapConnectivity) {
+    return;
+  }
+  MapConnectivityConfig config;
+  config.longRangeKeyFrameGap = static_cast<std::size_t>(diagnostics.longRangeKeyFrameGap);
+  const MapConnectivityReport report = collectMapConnectivity(mImpl->map, config);
+  logMapConnectivity(report);
+}
+
+std::string System::version() const { return kVersion; }
 bool System::initialized() const { return mImpl->initialized; }
 
 bool System::lost() const { return mImpl->session.state() == tracking::TrackingState::kLost; }

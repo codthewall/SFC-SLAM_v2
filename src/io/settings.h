@@ -20,6 +20,7 @@
 #include "camera/camera.h"
 #include "features/feature_matcher.h"
 #include "features/orb_extractor.h"
+#include "io/diagnostics_settings.h"
 
 namespace sfc_slam::io {
 
@@ -146,6 +147,37 @@ struct TrackingSettings {
    * 可选字段：缺失时取默认 2.0，因此旧配置文件不需要同步修改。
    */
   double keyFrameMinParallaxDeg = 2.0;
+  /**
+   * 视差闸门的滞回带宽（度，可选字段，缺省 0 = 关闭）。
+   *
+   * 2026-12-02 实测（交接文档 §21）：fr2_desk 的 ATE 对浮点扰动是确定性混沌，
+   * `depthScaleCorrection` 只改 ±0.05% 就能让 ATE 从 32.46 mm 跳到 52.73 mm，
+   * 13 个相邻取值构成 45.30 ± 4.34 mm 的分布。分叉点定位在关键帧判定：
+   * KF19 在两个深度系数下相差 0.036 秒才被判定为关键帧，此后 236 个关键帧的
+   * 时序整体错开。
+   *
+   * 加滞回把 `[min - h, min + h]` 带内的判定交给上一帧的结论，让 1.99°/2.01°
+   * 这类物理上无差别的抖动不再翻转判定。0.4° 覆盖实测抖动量级。
+   *
+   * 默认 0（关闭）：旧配置行为逐位不变，符合 R-034「代码默认取不改变既有
+   * 序列行为的一侧」。要启用就在配置里显式写 `keyFrameParallaxHysteresisDeg: 0.4`。
+   */
+  double keyFrameParallaxHysteresisDeg = 0.0;
+  /**
+   * c2（跟踪变弱）的滞回带宽（比例，可选字段，缺省 0 = 关闭）。
+   *
+   * 只软化视差闸门实测只能把邻域 σ 从 5.40 压到 3.76 mm（−30%），关键帧时间轴
+   * 仍在 slot 8–16 分叉——因为 c2 的 `keyFrameMaxTrackedRatio` 同样是硬比较。
+   * 带宽 0.02 覆盖实测的比例抖动。
+   */
+  double keyFrameTrackedRatioHysteresis = 0.0;
+  /**
+   * c3（内点比例）的滞回带宽（比例，可选字段，缺省 0 = 关闭）。
+   *
+   * 最坏情况放进来的帧内点比例是 `keyFrameMinInlierRatio - h`（0.23），
+   * 仍在「能定住位姿」的范围；内点绝对数那条硬底线不软化。
+   */
+  double keyFrameInlierRatioHysteresis = 0.0;
   /// 是否给 motion-only BA 加常速软先验（可选字段，缺省 true）。
   /// 默认关闭：BA 内先验实测压不住抖动（见 tracker.h 的说明），交付方案是轨迹级平滑。
   bool motionPriorEnabled = false;
@@ -163,6 +195,35 @@ struct TrackingSettings {
    * 可选字段：缺失时取默认 10，因此旧配置文件不需要同步修改。
    */
   int localMapKeyFrames = 10;
+  /**
+   * 线段通道开关（可选字段，缺省 false = 关闭）。
+   *
+   * 打开后每帧额外跑一次 LSD 线段提取，并把参考关键帧的世界系线段与当前帧
+   * 线段配对，用**线方向残差**（点到线法向距离，单位像素）在点法位姿之后做一次
+   * 旋转精化。为什么值得开：线段方向不受端点深度影响（端点深度错 5% 只让线
+   * 缩短、方向不变），本质是纯旋转约束，正好补在弱纹理面上点法退化的地方。
+   *
+   * 代价实测（fr2_desk 40 帧采样，`sfc_probe_lines`）：LSD 28.9 ms/帧，是点法
+   * 提取（16 ms）的 1.8 倍；跨帧匹配率 58–65%、匹配距离 p50 1.15–1.50 cm。
+   *
+   * 默认关（R-034）：新通道必须先有本序列的 A/B 数字才谈默认值。
+   */
+  bool lineChannelEnabled = false;
+  /// 线段最短长度（像素，可选字段，缺省 30）。短线段方向噪声大。
+  double lineMinLengthPixels = 30.0;
+  /// 每帧最多保留的线段数（可选字段，缺省 80）。
+  int lineMaxSegments = 80;
+  /**
+   * 线精化所需的最少配对线段数（可选字段，缺省 4）。
+   *
+   * 少于 4 条时 6 自由度正规方程沿「线方向张成的子空间」之外几乎奇异，
+   * LM 解出来的位姿会在无约束方向上漂。
+   */
+  int lineRefinementMinLines = 4;
+  /// 线方向残差的 Huber 阈值（像素，可选字段，缺省 3.0）。
+  double lineHuberDeltaPixels = 3.0;
+  /// 线约束相对点约束的整体权重缩放（默认 0.25，见 TrackerConfig::lineWeightScale）。
+  double lineWeightScale = 0.25;
 };
 
 /**
@@ -197,6 +258,47 @@ struct LocalMappingSettings {
   bool useMeasuredDepth = true;
 
   /**
+   * 局部融合的搜索半径（像素）。
+   *
+   * 融合只靠几何、不比描述子，半径越大越容易把邻近的另一个点挂上来，而错挂之后
+   * BA 也纠不回来。
+   *
+   * ## 实测（fr2_desk 全量，R-028 口径 ATE）
+   * 4（默认）：ATE 32.463 mm，237 关键帧 / 86722 点 / 218412 观测，平均 2.52 观测/点，
+   * 单观测点 55.9%，长程点（跨度 ≥20）0.6%。
+   * 8：ATE **41.687 mm（恶化 28%）**，244 关键帧 / 68597 点 / 228648 观测，平均 3.33
+   * 观测/点，单观测点 46.8%，长程点 1.4%。
+   *
+   * 连通性各项都变好了、精度却明显变差——这说明「地图形状不够密」不是瓶颈，
+   * 观测**质量**才是。半径 8 多挂上的那些观测里混进了错挂：邻近但不是同一个物理点
+   * 的特征被吸进同一个地图点，重投影残差被迫在几个不同表面之间折中。这条结论同时
+   * 排除了「靠加粗共视图换精度」这一整类做法（详见交接文档 §17）。
+   */
+  double fuseSearchRadiusPixels = 4.0;
+
+  /**
+   * 深度直建的地图点，是否再到共视邻域补挂一条观测（让它们进得了 BA）。
+   *
+   * 只有一条观测的点被所有 BA 拒之门外（门槛都是 2 起），位置在建点那一刻冻结。
+   * fr2 全量实测（T1 诊断）：这类点占 55.9%，却贡献 96.1% 的前端残差能量
+   * （RMS 8.3 px，是 obs>=4 那批的 5.4 倍）。
+   *
+   * 实测（fr2_desk 全量，2026-12-02）：
+   * - 无深度校验：ATE 32.463 → 51.331 mm（补挂进来 1.7% 的观测，错挂把点拖偏）；
+   * - 深度校验 0.05 m（与 LocalFuse 同口径）：一条都挂不上，ATE 逐位等于基线
+   *   ——30 px 搜索半径内找到的描述子匹配，深度几乎全部与地图点差 5 cm 以上。
+   * 也就是说单靠「补挂」赚不回错挂的损失。默认关，行为与既有序列一致（R-034）。
+   */
+  bool attachDepthPointObservations = false;
+
+  /**
+   * 补挂观测时的深度一致性门槛（米），0 或负数表示不做深度校验。
+   *
+   * 详见 `mapping::LocalMapperConfig::attachDepthMismatchMeters`。
+   */
+  double attachDepthMismatchMeters = 0.05;
+
+  /**
    * 局部 BA 是否挪到后台线程求解（见 mapping/async_local_ba.h）。
    *
    * 打开后主线程只做「装配快照 + 写回」，求解在另一个线程跑：实测整段 wall 从 45 s 降到
@@ -206,6 +308,22 @@ struct LocalMappingSettings {
    * 因此默认关：离线评测按精度口径跑；上实机要压延迟时再打开。
    */
   bool asyncLocalBa = false;
+  /**
+   * @brief 允许「只被观测到 1 次、但那一帧有实测深度」的地图点进入局部 BA（可选，缺省 false）。
+   *
+   * 局部 BA 的默认规则是「观测不足 2 次的点不进优化」，理由是重投影对点沿视线方向的
+   * 偏移完全不敏感。但这条理由的前提是**只有重投影**：一旦 `depthSigmaMeters > 0`，
+   * `DepthXyzEdge` 会把点沿视线钉在实测深度上，纵向自由度就有人管了。
+   *
+   * 为什么值得开：fr2_desk 实测 55.9% 的地图点只有一条观测，这批点的重投影残差
+   * RMS 8.32 px、占全图残差能量 45.8%，而它们从来没进过任何 BA。把
+   * `globalBaMinObservations` 从 4 降到 2 只让地图 RMS 从 5.79 掉到 3.95 px、
+   * ATE 动 0.4 mm——因为那一步动的是「多观测点」，这 55.9% 始终不在优化范围里。
+   *
+   * 打开时 `LocalBaConfig::minObservationsPerPoint` 被强制成 1（两个字段必须自洽）。
+   * 默认关：它改变「哪些点参与优化」这一根本约定，必须单独 A/B（R-034）。
+   */
+  bool baAllowSingleObservationPoints = false;
 };
 
 /**
@@ -355,6 +473,23 @@ struct OptimizationSettings {
    * 上（旧 RANSAC 精修 bug 已修，见 §14.19）关掉是 0.082558，打开是 0.080026。
    */
   bool gravityPlaneSegmentation = false;
+  /**
+   * @brief 全局 BA 收点的最低观测次数（默认 4，保持既有行为）。
+   *
+   * 由 T1 前端残差归因定量得到，见交接 §15：fr2_desk 全图 218412 条观测里
+   * `obs<4` 的三个桶（1/2/3 次观测）合计占观测 46.6%，却占**重投影残差平方和的
+   * 96.1%**（RMS 8.30–8.34 px，超 4 px 占比 71–73%）；`obs>=4` 的 116600 条
+   * RMS 只有 1.550 px。而 116600 正好就是本参数取 4 时全局 BA 装配的观测数
+   * （日志「已精化 237 帧 / 15200 点 / 116600 条观测」）——也就是说全图 86722
+   * 个点里只有 15200 个进得了全局 BA，其余 71522 个从未被任何后端优化过。
+   *
+   * 下限必须是 2：只有 1 次观测的点没有重投影约束（`global_ba.cpp` 的校验会拒），
+   * 把它放进全局问题只会让点沿深度边滑到「单帧看得见」的位置、反而污染位姿。
+   *
+   * 默认 4 = 不改变既有两条序列的行为（R-034）；降到 2/3 属于精度实验，
+   * 必须两条序列都复跑后再决定是否把默认值改掉。
+   */
+  int globalBaMinObservations = 4;
 };
 
 /**
@@ -403,6 +538,8 @@ struct Settings {
   OptimizationSettings optimization;
   DataSourceSettings dataSource;
   OutputSettings output;
+  /// 精度诊断开关（可选段，缺省全关）。
+  DiagnosticsSettings diagnostics;
 };
 
 /// 加载结果：成功为 Settings，失败为一次性收集的全部错误。

@@ -156,6 +156,7 @@ InitializationOutcome Initializer::initialize(map::Map& map, const Initializatio
     if (mapPoint == nullptr) {
       continue;
     }
+    mapPoint->setSource(map::MapPointSource::kInitialization);
     map.addObservation(keyFrame, mapPoint, candidate.featureIndex);
     result.mapPoints.push_back(mapPoint);
   }

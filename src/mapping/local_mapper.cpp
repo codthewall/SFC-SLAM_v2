@@ -200,6 +200,7 @@ void commitPoint(map::Map& map, map::KeyFrame& keyFrame, std::size_t featureInde
   if (mapPoint == nullptr) {
     return;
   }
+  mapPoint->setSource(map::MapPointSource::kTriangulation);
   map.addObservation(&keyFrame, mapPoint, featureIndex);
   map.addObservation(&partner, mapPoint, triangulated.partnerFeatureIndex);
   TriangulatedPoint created;
@@ -211,13 +212,121 @@ void commitPoint(map::Map& map, map::KeyFrame& keyFrame, std::size_t featureInde
   summary.created.push_back(created);
 }
 
-/// 用实测深度建点：只写新关键帧一条观测，位置不需要第二条射线确认。
+/**
+ * @brief 深度直建的点，到共视邻域里补挂第二条观测。
+ *
+ * ## 为什么必须补
+ * 只有一条观测的点会被所有 BA 拒之门外（`LocalBaConfig::minObservationsPerPoint`
+ * 与 `global_ba` 的 `minObservations` 都是 2 起）：它没有任何可优化的残差，
+ * 位置完全由建点那一帧的实测深度和当时的位姿决定，之后再也不会被修正。
+ * fr2 全量实测（T1 诊断，2026-12-01）：这类点占地图点的 55.9%，却贡献了
+ * 全部前端残差能量的 96.1%（RMS 8.3 px，是 obs>=4 那批的 5.4 倍）。
+ * 也就是说地图里绝大多数「约束」是从不进优化的静态坐标。
+ *
+ * ## 为什么补挂一条就够
+ * 观测数到 2 就跨过了 BA 的门槛，该点从此进入局部 BA 与全局 BA 的装配。
+ * 再往上加收益很小（obs=3 与 obs=2 的残差水平一模一样，都是 8.3 px），
+ * 而每多挂一条就多一次错挂的机会（融合半径 4→8 的实测就是反例：
+ * 平均观测 2.52→3.33，ATE 反而 32.5→41.7 mm）。
+ *
+ * ## partnerMapped 必须随写随更
+ * `partnerMapped[index]` 是调用方在循环开始前拍的快照，记录「这个伙伴帧的哪些
+ * 特征已经关联了地图点」。补挂成功后必须立刻把它置 true：否则同一个伙伴特征
+ * 会被后面若干个深度点重复认领，几个不同的地图点挤在一条描述子上，
+ * 重投影残差被迫在这几个点之间折中——实测就是这么把 ATE 从 32.5 拖到 47.7 mm
+ * 的（2026-12-02 第一版实现，单观测点只降了 2.9 个百分点）。
+ *
+ * ## 口径
+ * 预测位置用这条点的世界坐标，搜索半径沿用 `searchRadiusPixels`（与三角化
+ * 伙伴搜索同一口径），匹配门槛沿用 Hamming/nnRatio。挂上之后不改点位置——
+ * 位置由深度钉死，第二条观测只提供约束，不参与定位置。
+ *
+ * @param partnerMapped 每个伙伴帧的已关联特征掩码，**会被就地更新**。
+ * @return 成功挂上的观测数（0 表示邻域里没找到可靠匹配）。
+ */
+std::size_t attachPartnerObservations(map::Map& map, const map::KeyFrame& keyFrame,
+                                     const Eigen::Vector3d& positionWorld, std::size_t featureIndex,
+                                     map::MapPoint* mapPoint,
+                                     const std::vector<map::KeyFrame*>& partners,
+                                     std::vector<std::vector<bool>>& partnerMapped,
+                                     const LocalMapperConfig& config) {
+  if (mapPoint == nullptr) {
+    return 0;
+  }
+  const features::Features& features = keyFrame.features();
+  if (featureIndex >= features.keyPoints.size() ||
+      features.descriptors.rows != static_cast<int>(features.keyPoints.size())) {
+    return 0;
+  }
+  const cv::Mat primaryDescriptor = features.descriptors.row(static_cast<int>(featureIndex));
+  std::size_t attached = 0;
+  for (std::size_t index = 0; index < partners.size(); ++index) {
+    map::KeyFrame* partner = partners[index];
+    if (partner == nullptr || partner->camera() == nullptr || partner == &keyFrame) {
+      continue;
+    }
+    if (index >= partnerMapped.size()) {
+      continue;
+    }
+    const std::optional<Eigen::Vector2d> predicted =
+        projectToPixel(*partner->camera(), partner->pose(), positionWorld);
+    if (!predicted.has_value()) {
+      continue;
+    }
+    detail::MatchSearch search;
+    search.partnerFeatures = &partner->features();
+    search.partnerMapped = &partnerMapped[index];
+    search.predicted = *predicted;
+    search.radiusSquared = config.searchRadiusPixels * config.searchRadiusPixels;
+    search.maxDistance = config.maxHammingDistance;
+    search.nnRatio = config.nnRatio;
+    const auto match = detail::findMatchNear(primaryDescriptor, search);
+    if (!match.has_value()) {
+      continue;
+    }
+    // 深度一致性守门：伙伴帧在该特征处的实测深度反投影出的三维点，
+    // 必须落在这条地图点附近，否则就是「描述子撞上了邻近的另一个物理点」。
+    // local_fuse.cpp 用同样的门槛（maxDepthMismatchMeters = 0.05 m）拦错挂，
+    // 理由写在它的注释里：深度不符的观测会把地图点位置拉歪。
+    if (config.attachDepthMismatchMeters > 0.0) {
+      const std::vector<features::KeyPoint>& partnerKeyPoints = partner->features().keyPoints;
+      if (match->featureIndex >= partnerKeyPoints.size()) {
+        continue;
+      }
+      const std::optional<double> partnerDepth = detail::depthAtPixel(
+          partner->depthMeters(), partnerKeyPoints[match->featureIndex].pixel);
+      if (!partnerDepth.has_value()) {
+        continue;
+      }
+      const Eigen::Vector3d pointCamera = partnerKeyPoints[match->featureIndex].bearing * *partnerDepth;
+      const Eigen::Vector3d fromDepth =
+          utils::rotationOf(partner->pose()) * pointCamera + utils::translationOf(partner->pose());
+      if (!((fromDepth - positionWorld).norm() <= config.attachDepthMismatchMeters)) {
+        continue;
+      }
+    }
+    if (map.addObservation(partner, mapPoint, match->featureIndex)) {
+      ++attached;
+      // 立刻占住这个特征，后面的点不能再来认领（见上面的说明）。
+      if (match->featureIndex < partnerMapped[index].size()) {
+        partnerMapped[index][match->featureIndex] = true;
+      }
+    }
+    // 只挂一条：再多也不会让这个点变得更好优化，只会增加错挂风险。
+    break;
+  }
+  return attached;
+}
+
+/// 用实测深度建点：位置由深度钉死，但必须再补一条观测才进得了 BA
+/// （见 attachPartnerObservations 的说明）。
 void commitDepthPoint(map::Map& map, map::KeyFrame& keyFrame, std::size_t featureIndex,
                       const Eigen::Vector3d& positionWorld, TriangulationSummary& summary) {
   map::MapPoint* mapPoint = map.addMapPoint(positionWorld);
   if (mapPoint == nullptr) {
     return;
   }
+  mapPoint->setSource(map::MapPointSource::kMeasuredDepth);
   map.addObservation(&keyFrame, mapPoint, featureIndex);
   TriangulatedPoint created;
   created.mapPoint = mapPoint;
@@ -236,7 +345,9 @@ enum class DepthAttempt {
 
 /// 尝试用实测深度给一个特征建点。
 DepthAttempt tryDepthPoint(const LocalMapperConfig& config, map::Map& map, map::KeyFrame& keyFrame,
-                           std::size_t featureIndex, TriangulationSummary& summary) {
+                           std::size_t featureIndex, TriangulationSummary& summary,
+                           const std::vector<map::KeyFrame*>& partners,
+                           std::vector<std::vector<bool>>& partnerMapped) {
   const auto& keyPoint = keyFrame.features().keyPoints[featureIndex];
   const std::optional<double> depth = detail::depthAtPixel(keyFrame.depthMeters(), keyPoint.pixel);
   if (!depth.has_value()) {
@@ -253,6 +364,13 @@ DepthAttempt tryDepthPoint(const LocalMapperConfig& config, map::Map& map, map::
     return DepthAttempt::kRejected;
   }
   commitDepthPoint(map, keyFrame, featureIndex, *seed, summary);
+  // 补挂第二条观测，把这个点送进 BA 的装配范围（见 attachPartnerObservations）。
+  if (config.attachDepthPointObservations) {
+    map::MapPoint* created = summary.created.back().mapPoint;
+    ++summary.depthPointsWithPartner;
+    summary.depthPartnerObservations += attachPartnerObservations(
+        map, keyFrame, *seed, featureIndex, created, partners, partnerMapped, config);
+  }
   return DepthAttempt::kCommitted;
 }
 
@@ -328,7 +446,8 @@ TriangulationSummary LocalMapper::triangulateNewPoints(map::Map& map,
 
     // 有实测深度就直建点：位置已经被深度钉住，不必再要第二条射线。
     if (mConfig.useMeasuredDepth) {
-      const DepthAttempt attempt = tryDepthPoint(mConfig, map, keyFrame, featureIndex, summary);
+      const DepthAttempt attempt =
+          tryDepthPoint(mConfig, map, keyFrame, featureIndex, summary, partners, partnerMapped);
       if (attempt != DepthAttempt::kNoDepth) {
         continue;
       }

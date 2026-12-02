@@ -22,8 +22,8 @@ constexpr double kPercentScale = 100.0;
 }  // namespace
 
 double StageTimings::totalMillis() const {
-  return ioMillis + extractMillis + trackMillis + fuseMillis + triangulateMillis + baMillis +
-         cullMillis + loopMillis;
+  return ioMillis + extractMillis + lineMillis + trackMillis + fuseMillis + triangulateMillis +
+         baMillis + cullMillis + loopMillis;
 }
 
 void StageTimings::logSummary() const {
@@ -31,9 +31,10 @@ void StageTimings::logSummary() const {
   if (total <= 0.0) {
     return;
   }
-  const std::array<StageRow, 8> rows{{
+  const std::array<StageRow, 9> rows{{
       {"io", ioMillis},
       {"extract", extractMillis},
+      {"line", lineMillis},
       {"track", trackMillis},
       {"fuse", fuseMillis},
       {"triangulate", triangulateMillis},
@@ -45,7 +46,7 @@ void StageTimings::logSummary() const {
   spdlog::info("System: 分段耗时合计 {:.1f} s（{} 帧，{} 关键帧）", total / kMillisecondsPerSecond,
                frames, keyFrames);
   // 按占比降序打印，第一行永远是最该动的地方，省得读者自己在七个数字里比较。
-  std::array<StageRow, 8> sorted = rows;
+  std::array<StageRow, 9> sorted = rows;
   for (std::size_t i = 0; i < sorted.size(); ++i) {
     for (std::size_t j = i + 1; j < sorted.size(); ++j) {
       if (sorted[j].millis > sorted[i].millis) {

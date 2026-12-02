@@ -28,6 +28,7 @@ namespace sfc_slam::system {
 struct StageTimings {
   double ioMillis = 0.0;           ///< 读帧与时间戳关联
   double extractMillis = 0.0;      ///< ORB 提取与去畸变
+  double lineMillis = 0.0;         ///< 线段提取（LSD）；通道关闭时恒为 0
   double trackMillis = 0.0;        ///< 投影 + 匹配 + PnP + motion-only BA
   double fuseMillis = 0.0;         ///< 新关键帧与局部地图的融合
   double triangulateMillis = 0.0;  ///< 深度直建 / 三角化新点

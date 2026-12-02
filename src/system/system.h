@@ -166,6 +166,18 @@ class System {
   /// 全部可变状态的实现细节，定义在 .cpp 里（避免头文件暴露十个模块）。
   struct Impl;
 
+  /// 前端残差归因：关闭时（全局 BA 之后、轨迹平滑之前）跑一次，受
+  /// `Diagnostics.frontendResiduals` 控制，默认关闭。
+  void runFrontendResidualDiagnostics();
+
+  /// 优化图连通性统计：与残差归因同一时点跑，受 `Diagnostics.mapConnectivity` 控制，
+  /// 默认关闭。
+  void runMapConnectivityDiagnostics();
+
+  /// 焦距估计：只报不写回。受 `Diagnostics.focalRefinement` 控制，默认关闭。
+  /// 回答「数据希望焦距比标定值大/小多少」，作为是否放开内参自由度的依据。
+  void runFocalRefinement();
+
   std::unique_ptr<Impl> mImpl;
   bool mShutdown = false;
 };

@@ -76,6 +76,62 @@ struct KeyFrameDecisionConfig {
    * 每 6–8 帧才放行一次，插帧过密。
    */
   double minParallaxDeg = 2.0;
+  /**
+   * c4 的滞回带宽（度）。0 表示关闭，保留原来的硬比较行为。
+   *
+   * ## 为什么需要这一条
+   *
+   * 2026-12-02 实测（交接文档 §21）：fr2_desk 的 ATE 对浮点扰动是**确定性混沌**。
+   * 同一配置连跑逐字节相同，但 `depthScaleCorrection` 只改 ±0.05%，ATE 就从
+   * 32.46 mm 跳到 52.73 mm；13 个相邻取值构成 45.30 ± 4.34 mm 的分布，标定得到的
+   * 32.46 mm 落在 −2.96σ，13 个里没有一个接近它。
+   *
+   * 分叉点已经定位到**关键帧判定**：在 `0.9624` 下 KF19 于 `1311868172.463` 秒
+   * 被判定为关键帧，在基线（0.9625）下是 `1311868172.499` 秒——相差 0.036 秒
+   * （1 帧）。此后 236 个关键帧的时序整体错开、再没合流。
+   *
+   * 机制就是这里的硬比较：深度缩放改变反投影点的位置，让某帧的中位视差从
+   * 1.99° 变成 2.01°，跨过 `minParallaxDeg` 后「插/不插」翻转，地图生长的
+   * 时间轴随之平移一帧。1.99° 与 2.01° 在物理上没有区别，判定结果却通向
+   * 两个世界。
+   *
+   * 加滞回后，落在 `[min - h, min + h]` 带内的帧沿用上一次的判定，
+   * 只有明确跨出带才翻转。带宽 0.4° 意味着 1.8°–2.2° 之间不翻转，
+   * 这正好覆盖实测的抖动量级。
+   *
+   * ## 实测数字
+   *
+   * 把 `minFramesBetweenKeyFrames` 与 `maxFramesBetweenKeyFrames` 都设成 15
+   * （纯时间节律，彻底消灭视差闸门的影响）可以把分叉点从 KF19 推到 slot 125，
+   * 前 125 个关键帧的时间戳逐位相同——**证明分支敏感度确实来自这里**。
+   * 但那版 ATE 是 47.64 mm（基线 32.46 mm），因为扔掉了自适应插帧的收益。
+   * 滞回要的是「保留收益、消除敏感度」，不是二选一。
+   */
+  double parallaxHysteresisDeg = 0.0;
+  /**
+   * c2（跟踪变弱）的滞回带宽（比例，0 = 关闭）。
+   *
+   * c4 的滞回单独上过一版，实测只把邻域 ATE 的 σ 从 5.40 mm 压到 3.76 mm
+   * （−30%），关键帧时间轴仍在 slot 8–16 处分叉。原因是**四道闸门里有三道是
+   * 硬比较**：c2 的 `maxTrackedRatio`、c3 的 `minInlierRatio` 与 c4 的视差。
+   * 只软化其中一道，另外两道照样把 1 帧的浮动放大成整条轨迹的错位。
+   *
+   * 语义与视差闸门一致：`trackedRatio` 落在
+   * `[maxTrackedRatio - h, maxTrackedRatio + h]` 带内时沿用上一帧的「变弱」结论。
+   * 注意 c2 的方向与 c4 相反——这里「变弱」是**插入的理由**，所以带内保持
+   * 上一帧的 `trackingWeak` 值即可，不需要额外翻转。
+   *
+   * 0.02 覆盖实测的比例抖动（跟踪比例在相邻帧间的变化通常在 0.01–0.03）。
+   */
+  double trackedRatioHysteresis = 0.0;
+  /**
+   * c3（内点比例）的滞回带宽（比例，0 = 关闭）。语义同 `trackedRatioHysteresis`：
+   * `inlierRatio` 落在 `[minInlierRatio - h, minInlierRatio + h]` 带内时沿用
+   * 上一帧的「质量达标」结论。
+   *
+   * 0.02 同理：内点比例在相邻帧间的抖动与跟踪比例同量级。
+   */
+  double inlierRatioHysteresis = 0.0;
 };
 
 /// 一次判定的输入。
@@ -105,6 +161,29 @@ struct KeyFrameDecisionInput {
    * 不是「确实没有视差」。要表达后者请传一个极小的正数。
    */
   double medianParallaxDeg = 0.0;
+  /**
+   * 上一帧的视差闸门结论（c4 的滞回状态）。只有 `parallaxHysteresisDeg > 0` 时
+   * 才会被读到，默认 false 等价于「上一帧没过闸门」。
+   *
+   * 语义：当中位视差落在 `[minParallaxDeg - h, minParallaxDeg + h]` 这条带里时，
+   * 判定沿用这里传进来的结论，不按当前视差值重新比较。带外则照常按阈值判。
+   * 调用方每帧把 `KeyFrameDecision::parallaxGateOpen` 存下来回填即可。
+   */
+  bool parallaxGateOpen = false;
+  /**
+   * 上一帧的「跟踪变弱」结论（c2 的滞回状态）。
+   *
+   * 方向提醒：c2 里「变弱」是**插入的理由**，所以这里 true 表示上一帧被判为
+   * 跟踪变弱。只有 `trackedRatioHysteresis > 0` 时才会被读到。
+   */
+  bool trackingWeak = false;
+  /**
+   * 上一帧的「内点质量达标」结论（c3 的滞回状态）。
+   *
+   * true 表示上一帧的内点比例通过了 `minInlierRatio`。只有
+   * `inlierRatioHysteresis > 0` 时才会被读到。
+   */
+  bool inlierQualityOk = true;
 };
 
 /// 判定结果。除了「插不插」还带上算出的两个比例与实际命中的闸门，
@@ -120,6 +199,26 @@ struct KeyFrameDecision {
   double inlierRatio = 0.0;
   /// 本帧相对参考帧的中位视差（度），原样抄自输入，便于日志对照。
   double medianParallaxDeg = 0.0;
+  /**
+   * 本次判定后视差闸门的开合状态，供下一帧作为 `parallaxGateOpen` 回填。
+   *
+   * 只有 `parallaxHysteresisDeg > 0` 时才有意义——那是唯一会因为历史状态而
+   * 得出与「直接比较」不同结论的地方。带宽为 0 时它恒等于
+   * `medianParallaxDeg >= minParallaxDeg`（未测量视差时恒 true）。
+   */
+  bool parallaxGateOpen = true;
+  /**
+   * 本次判定后的「跟踪变弱」结论，供下一帧作为 `input.trackingWeak` 回填。
+   *
+   * 带宽为 0 时它恒等于「比例低于 maxTrackedRatio 且点数够」的原始判断。
+   */
+  bool trackingWeak = false;
+  /**
+   * 本次判定后的「内点质量达标」结论，供下一帧作为 `input.inlierQualityOk` 回填。
+   *
+   * 带宽为 0 时它恒等于「内点数与内点比例都过门槛」的原始判断。
+   */
+  bool inlierQualityOk = true;
   /// 人类可读的一句话结论，用于日志。
   [[nodiscard]] std::string describe() const;
 };

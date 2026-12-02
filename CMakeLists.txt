@@ -65,6 +65,8 @@ target_link_libraries(sfc_camera PUBLIC sfc_common sfc_utils Eigen3::Eigen)
 add_library(sfc_features
   src/features/orb_extractor.cpp
   src/features/feature_matcher.cpp
+  src/features/line_extractor.cpp
+  src/features/world_line.cpp
 )
 target_link_libraries(sfc_features PUBLIC
   sfc_common
@@ -148,6 +150,8 @@ add_library(sfc_tracking
   src/tracking/initializer.cpp
   src/tracking/keyframe_decision.cpp
   src/tracking/local_map.cpp
+  src/tracking/line_pose_refinement.cpp
+  src/tracking/line_matching.cpp
   src/tracking/matching.cpp
   src/tracking/motion_model.cpp
   src/tracking/pnp_solver.cpp
@@ -193,6 +197,7 @@ add_library(sfc_mapping
   src/mapping/plane_extractor.cpp
   src/mapping/gravity_prior.cpp
   src/mapping/triangulation.cpp
+  src/mapping/intrinsics_refinement.cpp
 )
 target_link_libraries(sfc_mapping PUBLIC
   sfc_common
@@ -217,6 +222,9 @@ add_library(sfc_system
   src/system/system.cpp
   src/system/system_frame.cpp
   src/system/stage_timings.cpp
+  src/system/frontend_residuals.cpp
+  src/system/frontend_residuals_log.cpp
+  src/system/map_connectivity.cpp
   src/system/system_mapping.cpp
   src/system/trajectory_correction.cpp
 )
@@ -262,6 +270,9 @@ target_link_libraries(sfc_probe_depth_scale PRIVATE sfc_io sfc_camera sfc_mappin
 
 add_executable(sfc_probe_depth_icp tools/probe_depth_icp.cpp)
 target_link_libraries(sfc_probe_depth_icp PRIVATE sfc_io sfc_camera sfc_mapping sfc_utils opencv_core spdlog::spdlog)
+add_executable(sfc_probe_lines tools/probe_lines.cpp)
+target_link_libraries(sfc_probe_lines PRIVATE sfc_io sfc_camera sfc_features sfc_utils opencv_core opencv_imgproc opencv_imgcodecs spdlog::spdlog)
+
 
 # ---------------------------------------------------------------------------
 # 测试
@@ -289,6 +300,8 @@ sfc_add_test(features
   test/test_features.cpp
   test/test_feature_matcher.cpp
   test/test_feature_matcher_geometry.cpp
+  test/test_line_extractor.cpp
+  test/test_world_line.cpp
 )
 # io 的测试按「配置 / 数据源 / 轨迹」三块分文件。P8.2 追加轨迹读写与评测：
 # 轨迹写读要闭环（写出去能被读回来且含义不变），评测要数值对拍（ATE/RPE 已知真值）。
@@ -321,6 +334,8 @@ sfc_add_test(system
   test/test_system_config.cpp
   test/test_system_module_configs.cpp
   test/test_system_stage_timings.cpp
+  test/test_system_frontend_residuals.cpp
+  test/test_system_map_connectivity.cpp
   test/test_system_trajectory_correction.cpp
 )
 
@@ -336,6 +351,7 @@ sfc_add_test(mapping
   test/test_mapping_plane_extractor.cpp
   test/test_mapping_depth_scale.cpp
   test/test_triangulation.cpp
+  test/test_intrinsics_refinement.cpp
   test/test_triangulation_rejection.cpp
   test/test_local_mapper.cpp
   test/test_local_mapper_failures.cpp
@@ -373,7 +389,10 @@ sfc_add_test(tracking
   test/test_tracking_session_relocalization.cpp
   test/test_relocalizer.cpp
   test/test_keyframe_decision_parallax.cpp
+  test/test_keyframe_decision_hysteresis.cpp
   test/test_tracking_pyramid.cpp
+  test/test_line_pose_refinement.cpp
+  test/test_line_matching.cpp
 )
 
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是
