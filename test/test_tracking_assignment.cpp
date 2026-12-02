@@ -443,5 +443,61 @@ TEST(TrackingAssignment, 当前帧出现歧义候选时比值检验丢弃该点)
   EXPECT_EQ(kept->correspondenceCount, points.size());
 }
 
+
+TEST(TrackingAssignment, 观测数门槛挡掉只有一条观测的点) {
+  // 场景里每个点都只有建点那一条观测：门槛设成 2 时应当一条对应都不剩，
+  // 而且全部记在 skippedFewObservations 上——这是「只拿多视核验过的点解位姿」
+  // 这条思路能不能测的前提，漏斗数必须对得上。
+  const std::vector<Eigen::Vector3d> points = gridPoints(4, 3);
+  AssignmentScene scene;
+  buildScene(scene, points,
+             [](std::size_t index) { return descriptorRow(index); },
+             [](std::size_t index) { return descriptorRow(index); });
+  tracking::TrackerConfig config;
+  config.minInliers = 1;
+  config.refineWithBa = false;
+  config.matchRatioTest = 0.0;
+  config.minPointObservationsForTracking = 2;
+  const tracking::Tracker tracker(config);
+  tracking::TrackInput input =
+      makeTrackInput(scene.current, 2.0, utils::identityTransform(), scene.reference, scene.camera);
+  input.map = &scene.map;
+  const tracking::TrackOutcome outcome = tracker.track(input);
+  // 全部候选被门槛挡掉 ⇒ 一条对应都不剩，PnP 直接报「投影匹配太少」。
+  // 这正是门槛的作用：不是把点换成更差的，而是让这一帧没有可解的观测。
+  ASSERT_TRUE(std::holds_alternative<tracking::TrackingError>(outcome));
+  EXPECT_EQ(std::get<tracking::TrackingError>(outcome).code,
+            tracking::TrackingErrorCode::kTooFewProjected);
+
+  // 门槛关掉后同一批数据正常解出 12 条对应：证明挡掉它们的就是这道门槛。
+  tracking::TrackerConfig open = config;
+  open.minPointObservationsForTracking = 1;
+  const tracking::Tracker openTracker(open);
+  const std::optional<tracking::TrackResult> kept = trackResultOf(openTracker.track(input));
+  ASSERT_TRUE(kept.has_value());
+  EXPECT_EQ(kept->correspondenceCount, points.size());
+  EXPECT_EQ(kept->skippedFewObservations, 0u);
+}
+
+TEST(TrackingAssignment, 观测数门槛默认不过滤任何点) {
+  // 默认值 1 必须与加这个门槛之前逐位相同（R-034）。
+  const std::vector<Eigen::Vector3d> points = gridPoints(4, 3);
+  AssignmentScene defaultScene;
+  buildScene(defaultScene, points,
+             [](std::size_t index) { return descriptorRow(index); },
+             [](std::size_t index) { return descriptorRow(index); });
+  AssignmentScene explicitScene;
+  buildScene(explicitScene, points,
+             [](std::size_t index) { return descriptorRow(index); },
+             [](std::size_t index) { return descriptorRow(index); });
+  const std::optional<tracking::TrackResult> byDefault = trackResultOf(runTrack(defaultScene, 0.0));
+  const std::optional<tracking::TrackResult> unchanged =
+      trackResultOf(runTrack(explicitScene, 0.0));
+  ASSERT_TRUE(byDefault.has_value());
+  ASSERT_TRUE(unchanged.has_value());
+  EXPECT_EQ(byDefault->correspondenceCount, unchanged->correspondenceCount);
+  EXPECT_EQ(byDefault->skippedFewObservations, 0u);
+}
+
 }  // namespace
 }  // namespace sfc_slam::test

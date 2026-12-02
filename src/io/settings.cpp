@@ -278,6 +278,8 @@ TrackingSettings readTracking(Reader& reader) {
   // 历史 tie-break：后加的调参项，用可选读取；旧配置缺这一项时取默认 0（关闭）。
   tracking.matchTieBreakMargin = reader.optional<int>(section, prefix, "matchTieBreakMargin",
                                                       tracking.matchTieBreakMargin);
+  tracking.minPointObservationsForTracking = reader.optional<int>(
+      section, prefix, "minPointObservationsForTracking", tracking.minPointObservationsForTracking);
   tracking.minFramesBetweenKeyFrames = reader.require<int>(
       section, prefix, "minFramesBetweenKeyFrames", tracking.minFramesBetweenKeyFrames);
   tracking.maxFramesBetweenKeyFrames = reader.require<int>(
@@ -335,6 +337,8 @@ TrackingSettings readTracking(Reader& reader) {
   checkDoubleAtLeast(reader, prefix + ".matchSearchRadius", tracking.matchSearchRadius, 1e-9);
   // 比值检验的 0 是合法值（关闭检验），所以不能用 checkRange 的开区间。
   checkDoubleAtLeast(reader, prefix + ".matchRatioTest", tracking.matchRatioTest, 0.0);
+  checkIntAtLeast(reader, prefix + ".minPointObservationsForTracking",
+                  tracking.minPointObservationsForTracking, 1);
   if (tracking.matchRatioTest > 1.0) {
     reader.invalid(prefix + ".matchRatioTest",
                    fmt::format("字段 'Tracking.matchRatioTest' 取值 {} 大于 1，应落在 [0, 1]"

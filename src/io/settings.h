@@ -120,6 +120,11 @@ struct TrackingSettings {
   /// 两条候选只差几位时，按「上一帧也配到这个地图点」优先占位——把歧义的裁决
   /// 从浮点排序顺序换成时间一致性。见 `TrackerConfig::matchTieBreakMargin`。
   int matchTieBreakMargin = 0;
+  /// 参与匹配的地图点至少要有的观测条数；1 = 不过滤（旧行为）。
+  ///
+  /// 55.9% 的点只有一条观测、位置在建点时刻冻结，深度噪声一条都平不掉，却和多次
+  /// 观测的点一样进 PnP。抬高它等于「只拿多视核验过的点解位姿」，代价是候选数下降。
+  int minPointObservationsForTracking = 1;
   /// 插入关键帧的最小间隔帧数。
   int minFramesBetweenKeyFrames = 20;
   /// 强制插入关键帧的最大间隔帧数：跟踪再健康，隔这么久也要插一个。

@@ -368,6 +368,7 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   result.rejectedByRatio = matching.rejectedByRatio;
   result.droppedConflict = matching.droppedConflict;
   result.rejectedByDepth = matching.rejectedByDepth;
+  result.skippedFewObservations = matching.skippedFewObservations;
   // tie-break 历史的快照：交给会话层保存，下一帧原样带回来（跟踪器无状态）。
   result.matchedPointIds = detail::matchedPointIds(matching.correspondences);
   // 逐条对应（含实测深度）交给上层做深度回灌；这里 move 掉，避免每帧多拷一份。

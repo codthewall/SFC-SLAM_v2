@@ -87,6 +87,7 @@ add_library(sfc_io
   src/io/settings.cpp
   src/io/frame.cpp
   src/io/frame_source.cpp
+  src/io/tum_dataset.cpp
   src/io/trajectory_writer.cpp
   src/io/pose_oracle.cpp
     src/io/trajectory_smoother.cpp
@@ -315,6 +316,7 @@ sfc_add_test(io
   test/test_settings_validation.cpp
   test/test_frame_source.cpp
   test/test_tum_rgbd_source.cpp
+  test/test_tum_dataset.cpp
   test/test_trajectory_writer.cpp
     test/test_trajectory_smoother.cpp
   test/test_trajectory_evaluation.cpp
@@ -340,6 +342,7 @@ sfc_add_test(system
   test/test_system_config.cpp
   test/test_system_module_configs.cpp
   test/test_system_stage_timings.cpp
+  test/test_system_observation_equivalence.cpp
   test/test_system_frontend_residuals.cpp
   test/test_system_map_connectivity.cpp
   test/test_system_trajectory_correction.cpp

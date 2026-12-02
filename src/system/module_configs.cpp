@@ -102,6 +102,8 @@ void fillTrackingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.tracker.maxHammingDistance = settings.featureMatcher.maxHammingDistance;
   configs.tracker.searchRadiusPixels = settings.tracking.matchSearchRadius;
   configs.tracker.matchRatioTest = settings.tracking.matchRatioTest;
+  configs.tracker.minPointObservationsForTracking =
+      settings.tracking.minPointObservationsForTracking;
   configs.tracker.matchTieBreakMargin =
       static_cast<std::uint32_t>(settings.tracking.matchTieBreakMargin);
   configs.tracker.depthGateEnabled = settings.localMapping.useMeasuredDepth;

@@ -1,16 +1,15 @@
 #include "io/frame_source.h"
 
-#include <opencv2/imgcodecs.hpp>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <filesystem>
 #include <fstream>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+
+#include "io/tum_dataset.h"
 
 namespace sfc_slam::io {
 
@@ -42,15 +41,6 @@ bool parseDouble(const std::string& text, double& value) {
   } catch (const std::exception&) {
     return false;
   }
-}
-
-/// 把可能相对于数据集根目录的路径解析成实际路径。
-std::filesystem::path resolvePath(const std::string& datasetPath, const std::string& path) {
-  const std::filesystem::path candidate(path);
-  if (candidate.is_absolute()) {
-    return candidate;
-  }
-  return std::filesystem::path(datasetPath) / candidate;
 }
 
 }  // namespace
@@ -226,114 +216,40 @@ TumRgbdSource::TumRgbdSource(TumRgbdSourceConfig config, std::vector<FramePair> 
 
 std::variant<std::unique_ptr<TumRgbdSource>, FrameSourceErrors> TumRgbdSource::open(
     const TumRgbdSourceConfig& config) {
-  FrameSourceErrors errors;
-
-  if (config.datasetPath.empty()) {
-    errors.push_back(FrameSourceError{"DataSource.datasetPath", "数据集路径不能为空"});
-    return errors;
-  }
-
-  const std::filesystem::path datasetRoot(config.datasetPath);
-  std::error_code ignored;
-  if (!std::filesystem::is_directory(datasetRoot, ignored)) {
-    errors.push_back(FrameSourceError{"DataSource.datasetPath",
-                                      "数据集目录不存在：" + config.datasetPath});
-    return errors;
-  }
-
-  // 深度参数在这一层就校验：它们是换算米制的直接输入，错了后面全是错的。
-  if (!(config.depthScale > 0.0)) {
-    errors.push_back(FrameSourceError{"Camera.depthScale",
-                                      "depthScale 必须为正，实际为 " + std::to_string(config.depthScale)});
-  }
-  if (!(config.depthScaleCorrection > 0.0)) {
-    errors.push_back(FrameSourceError{
-        "Camera.depthScaleCorrection",
-        "depthScaleCorrection 必须为正，实际为 " + std::to_string(config.depthScaleCorrection)});
-  }
-  if (!(config.depthMax > config.depthMin)) {
-    errors.push_back(FrameSourceError{"Camera.depthMax",
-                                      "depthMax (" + std::to_string(config.depthMax) +
-                                          ") 必须大于 depthMin (" + std::to_string(config.depthMin) +
-                                          ")"});
-  }
+  // 配置校验与配对解析都走 `tum_dataset.h` 的共享实现：查看器的随机访问路径必须
+  // 与这里读到同一批帧（同一配对来源、同一容差、同一深度换算），两边各写一份
+  // 迟早会漂移，而漂移只表现为「调参数时查看器与跑批的数字对不上」。
+  FrameSourceErrors errors = validateTumSourceConfig(config);
   if (!errors.empty()) {
     return errors;
   }
 
-  std::vector<FramePair> pairs;
-
-  if (!config.associationsFile.empty()) {
-    // 显式给了关联文件就完全以它为准，不再做自动配对——混用两种来源会让
-    // 「为什么这一帧没跑」变得无法追查。
-    const std::filesystem::path associationsPath =
-        resolvePath(config.datasetPath, config.associationsFile);
-    auto parsed = parseAssociationsFile(associationsPath.string());
-    if (std::holds_alternative<FrameSourceErrors>(parsed)) {
-      return std::get<FrameSourceErrors>(parsed);
-    }
-    pairs = std::get<std::vector<FramePair>>(parsed);
-  } else {
-    const std::filesystem::path rgbListPath = datasetRoot / "rgb.txt";
-    const std::filesystem::path depthListPath = datasetRoot / "depth.txt";
-
-    auto rgbParsed = parseTimestampFile(rgbListPath.string());
-    if (std::holds_alternative<FrameSourceErrors>(rgbParsed)) {
-      return std::get<FrameSourceErrors>(rgbParsed);
-    }
-    auto depthParsed = parseTimestampFile(depthListPath.string());
-    if (std::holds_alternative<FrameSourceErrors>(depthParsed)) {
-      return std::get<FrameSourceErrors>(depthParsed);
-    }
-
-    pairs = associateByTimestamp(std::get<std::vector<TimestampedEntry>>(rgbParsed),
-                                 std::get<std::vector<TimestampedEntry>>(depthParsed),
-                                 config.maxAssociationDifference);
-    if (pairs.empty()) {
-      errors.push_back(FrameSourceError{
-          "DataSource.maxAssociationDifference",
-          "rgb.txt 与 depth.txt 在 " + std::to_string(config.maxAssociationDifference) +
-              " 秒容差内没有任何可配对的帧；请确认两个文件来自同一段采集"});
-      return errors;
-    }
+  auto resolved = resolveTumPairs(config);
+  if (std::holds_alternative<FrameSourceErrors>(resolved)) {
+    return std::get<FrameSourceErrors>(resolved);
   }
 
-  return std::unique_ptr<TumRgbdSource>(new TumRgbdSource(config, std::move(pairs)));
+  return std::unique_ptr<TumRgbdSource>(
+      new TumRgbdSource(config, std::get<std::vector<FramePair>>(std::move(resolved))));
 }
 
 std::optional<Frame> TumRgbdSource::next() {
   while (mIndex < mPairs.size()) {
-    const FramePair& pair = mPairs[mIndex];
+    std::optional<Frame> frame = loadTumFrame(mConfig, mPairs[mIndex]);
     ++mIndex;
-
-    const std::filesystem::path colorPath =
-        resolvePath(mConfig.datasetPath, pair.first.relativePath);
-    const std::filesystem::path depthPath =
-        resolvePath(mConfig.datasetPath, pair.second.relativePath);
-
-    // 深度必须按原样读：TUM 的深度 PNG 是 16 位量化值，IMREAD_COLOR 会把它压成 8 位。
-    cv::Mat rawDepth = cv::imread(depthPath.string(), cv::IMREAD_UNCHANGED);
-    cv::Mat color = cv::imread(colorPath.string(), cv::IMREAD_COLOR);
-    if (color.empty() || rawDepth.empty()) {
+    if (!frame.has_value()) {
       ++mSkippedFrames;
       continue;
     }
 
-    Frame frame;
-    frame.timestamp = pair.first.timestamp;
-    frame.color = std::move(color);
-    frame.depthMeters =
-        convertDepthToMeters(rawDepth, mConfig.depthScale, mConfig.depthMin, mConfig.depthMax,
-                                    mConfig.depthScaleCorrection);
-
     if (mConfig.throttle && mPreviousTimestamp > 0.0) {
-      const double delta = frame.timestamp - mPreviousTimestamp;
+      const double delta = frame->timestamp - mPreviousTimestamp;
       // 上限 1 秒：数据集中间有长时间空档时不该真的睡那么久。
       if (delta > 0.0 && delta < 1.0) {
         std::this_thread::sleep_for(std::chrono::duration<double>(delta));
       }
     }
-    mPreviousTimestamp = frame.timestamp;
+    mPreviousTimestamp = frame->timestamp;
 
     return frame;
   }

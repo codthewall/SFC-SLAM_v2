@@ -72,6 +72,13 @@ void collectProposals(const TrackerConfig& config,
     const CandidateMapPoint& candidate = candidates[candidateIndex];
     const map::KeyFrame& descriptorFrame = *candidate.descriptorFrame;
     const cv::Mat& descriptors = descriptorFrame.features().descriptors;
+    // 观测数门槛：只有一条观测的点位置在建点时刻就冻结了，深度噪声一条都平不掉，
+    // 却和多次观测的点一样进 PnP。默认 1 = 不过滤（R-034），由序列配置决定是否收紧。
+    if (static_cast<int>(candidate.point->observationCount()) <
+        config.minPointObservationsForTracking) {
+      ++result.skippedFewObservations;
+      continue;
+    }
     if (static_cast<int>(candidate.featureIndex) >= descriptors.rows) {
       ++result.skippedProjection;
       continue;

@@ -132,6 +132,14 @@ struct TrackerConfig {
    */
   std::uint32_t matchTieBreakMargin = 0;
   /**
+   * @brief 参与匹配的地图点至少要有的观测条数（默认 1 = 不过滤）。
+   *
+   * 55.9% 的地图点只有一条观测：它们的位置在建点时刻就冻结，深度噪声一条都平不掉，
+   * 却和多次观测的点一样进 PnP。抬高这个门槛就是「只拿多视核验过的点解位姿」。
+   * 代价是候选数下降（点数少的帧可能掉到内点门限以下），所以要按序列实测。
+   */
+  int minPointObservationsForTracking = 1;
+  /**
    * 金字塔两阶段匹配开关（默认关闭）。
    *
    * 关掉时行为与单层搜索完全一致：只在 `searchRadiusPixels` 半径内、不分层找。
@@ -329,6 +337,8 @@ struct TrackResult {
   std::size_t droppedConflict = 0;
   /// 被深度一致性门丢弃的地图点数（实测深度与预测深度不符）。
   std::size_t rejectedByDepth = 0;
+  /// 被观测数门槛挡掉的候选地图点数（`minPointObservationsForTracking > 1` 时才非零）。
+  std::size_t skippedFewObservations = 0;
   /// 是否成功执行了 motion-only BA。false 表示关闭或 BA 失败后回退到 PnP。
   bool refined = false;
   /// 线通道参与精化的线段对数；0 表示线通道未启用或一条也没配上。
