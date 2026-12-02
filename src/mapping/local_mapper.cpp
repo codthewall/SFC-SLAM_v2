@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "camera/camera.h"
+#include "features/depth_sampling.h"
 #include "features/feature_extractor.h"
 #include "map/key_frame.h"
 #include "map/map.h"
@@ -96,14 +97,23 @@ std::optional<Eigen::Vector3d> seedWorldPoint(const map::KeyFrame& primary,
   return utils::rotationOf(primary.pose()) * pointCamera + utils::translationOf(primary.pose());
 }
 
+/// 把建图侧的取样参数翻成公用取样函数的选项（只有这一处翻译，三处调用同口径）。
+features::DepthSampleOptions depthOptionsOf(const LocalMapperConfig& config) {
+  features::DepthSampleOptions options;
+  options.radiusPixels = config.depthSampleRadiusPixels;
+  options.discontinuityMeters = config.depthSampleDiscontinuityMeters;
+  return options;
+}
+
 /// 组装一个视角的观测（含深度，若该像素有有效深度）。
 ViewObservation makeView(const map::KeyFrame& keyFrame, const camera::Camera& camera,
-                         const Eigen::Vector2d& pixel) {
+                         const Eigen::Vector2d& pixel,
+                         const features::DepthSampleOptions& options) {
   ViewObservation view;
   view.pose = keyFrame.pose();
   view.camera = &camera;
   view.pixel = pixel;
-  view.measuredDepthMeters = detail::depthAtPixel(keyFrame.depthMeters(), pixel);
+  view.measuredDepthMeters = features::sampleDepthMeters(keyFrame.depthMeters(), pixel, options);
   return view;
 }
 
@@ -126,7 +136,8 @@ AttemptResult attemptWithPartner(const PartnerContext& context, std::size_t feat
   }
 
   const auto& keyPoint = features.keyPoints[featureIndex];
-  const auto primaryDepth = detail::depthAtPixel(primary.depthMeters(), keyPoint.pixel);
+  const auto primaryDepth =
+      features::sampleDepthMeters(primary.depthMeters(), keyPoint.pixel, depthOptionsOf(*context.config));
   if (!primaryDepth.has_value()) {
     attempt.failure = FailureKind::kNoSeed;
     return attempt;
@@ -156,9 +167,9 @@ AttemptResult attemptWithPartner(const PartnerContext& context, std::size_t feat
     return attempt;
   }
 
-  const ViewObservation primaryView = makeView(primary, *primaryCamera, keyPoint.pixel);
+  const ViewObservation primaryView = makeView(primary, *primaryCamera, keyPoint.pixel, depthOptionsOf(*context.config));
   const Eigen::Vector2d partnerPixel = partner.features().keyPoints[match->featureIndex].pixel;
-  const ViewObservation partnerView = makeView(partner, *partnerCamera, partnerPixel);
+  const ViewObservation partnerView = makeView(partner, *partnerCamera, partnerPixel, depthOptionsOf(*context.config));
 
   const TriangulationOutcome outcome =
       triangulatePoint(primaryView, partnerView, context.config->triangulation);
@@ -293,8 +304,9 @@ std::size_t attachPartnerObservations(map::Map& map, const map::KeyFrame& keyFra
       if (match->featureIndex >= partnerKeyPoints.size()) {
         continue;
       }
-      const std::optional<double> partnerDepth = detail::depthAtPixel(
-          partner->depthMeters(), partnerKeyPoints[match->featureIndex].pixel);
+      const std::optional<double> partnerDepth = features::sampleDepthMeters(
+          partner->depthMeters(), partnerKeyPoints[match->featureIndex].pixel,
+          depthOptionsOf(config));
       if (!partnerDepth.has_value()) {
         continue;
       }
@@ -349,7 +361,8 @@ DepthAttempt tryDepthPoint(const LocalMapperConfig& config, map::Map& map, map::
                            const std::vector<map::KeyFrame*>& partners,
                            std::vector<std::vector<bool>>& partnerMapped) {
   const auto& keyPoint = keyFrame.features().keyPoints[featureIndex];
-  const std::optional<double> depth = detail::depthAtPixel(keyFrame.depthMeters(), keyPoint.pixel);
+  const std::optional<double> depth =
+      features::sampleDepthMeters(keyFrame.depthMeters(), keyPoint.pixel, depthOptionsOf(config));
   if (!depth.has_value()) {
     return DepthAttempt::kNoDepth;
   }
@@ -406,6 +419,13 @@ std::string validateLocalMapperConfig(const LocalMapperConfig& config) {
   }
   if (!std::isfinite(config.nnRatio) || !(config.nnRatio > 0.0) || !(config.nnRatio <= 1.0)) {
     return "nnRatio 必须落在 (0, 1]";
+  }
+  if (config.depthSampleRadiusPixels < 0) {
+    return "depthSampleRadiusPixels 必须是非负数";
+  }
+  if (!std::isfinite(config.depthSampleDiscontinuityMeters) ||
+      config.depthSampleDiscontinuityMeters < 0.0) {
+    return "depthSampleDiscontinuityMeters 必须是非负数";
   }
   return validateTriangulationConfig(config.triangulation);
 }

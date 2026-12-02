@@ -304,6 +304,27 @@ struct LocalMappingSettings {
   double attachDepthMismatchMeters = 0.05;
 
   /**
+   * 建点时的实测深度取样半径（像素）。0 = 单像素最近格，即历史行为。
+   *
+   * 深度图在物体边缘是「深度被平均过的混像素」：ORB 角点正好落在边缘时，单像素
+   * 取样拿到的是一个不属于任何表面的中间值，反投影出来的点会浮在两层表面之间，
+   * 之后所有观测都围着这个错位置打转。
+   *
+   * 取奇数窗口（半径 1 = 3x3、半径 2 = 5x5）的中位数，可以在保留「最近格」精度的
+   * 前提下把单点噪声和混像素一起压下去——中位数对边缘这类双峰分布是稳健的。
+   * 详细实测见交接文档 §27。
+   */
+  int depthSampleRadiusPixels = 0;
+
+  /**
+   * 建点取样的邻域跳变门限（米）。0 = 不做剔除。
+   *
+   * 窗口内样本的极差超过此值时判为「边缘混像素」并放弃该特征（记进
+   * `skippedWithoutDepth`）。只在 `depthSampleRadiusPixels > 0` 时有意义。
+   */
+  double depthSampleDiscontinuityMeters = 0.0;
+
+  /**
    * 局部 BA 是否挪到后台线程求解（见 mapping/async_local_ba.h）。
    *
    * 打开后主线程只做「装配快照 + 写回」，求解在另一个线程跑：实测整段 wall 从 45 s 降到

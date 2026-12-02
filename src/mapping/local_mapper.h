@@ -95,6 +95,19 @@ struct LocalMapperConfig {
    * 实测那样 ATE 会到 51.3 mm）。
    */
   double attachDepthMismatchMeters = 0.05;
+  /**
+   * 实测深度取样半径（像素）。0 = 单像素最近格（历史行为）。
+   *
+   * 只影响**建点**用的深度取样（深度直建、三角化种子、伙伴帧深度校验三处同口径），
+   * 不影响跟踪阶段的深度门（那一侧由 `Tracking.depthGateRadiusPixels` 独立控制）。
+   *
+   * 为什么需要：深度图在物体边缘是混像素，单像素取样会把点放到两层表面之间。
+   * 取奇数窗口中位数既能压单点噪声，又对边缘的双峰分布稳健。
+   * 实测见交接文档 §27。
+   */
+  int depthSampleRadiusPixels = 0;
+  /// 取样邻域跳变门限（米），0 = 不剔除边缘混像素。仅 `radius > 0` 时有意义。
+  double depthSampleDiscontinuityMeters = 0.0;
   /// 三角化与几何校验参数。
   TriangulationConfig triangulation;
 };

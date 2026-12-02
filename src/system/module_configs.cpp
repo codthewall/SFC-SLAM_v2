@@ -147,6 +147,9 @@ void fillMappingConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   configs.localMapper.attachDepthPointObservations =
       settings.localMapping.attachDepthPointObservations;
   configs.localMapper.attachDepthMismatchMeters = settings.localMapping.attachDepthMismatchMeters;
+  configs.localMapper.depthSampleRadiusPixels = settings.localMapping.depthSampleRadiusPixels;
+  configs.localMapper.depthSampleDiscontinuityMeters =
+      settings.localMapping.depthSampleDiscontinuityMeters;
   configs.localMapper.triangulation.minParallaxDegrees = settings.localMapping.minParallaxDeg;
   configs.localMapper.triangulation.maxReprojectionErrorPixels =
       settings.localMapping.maxReprojectionError;

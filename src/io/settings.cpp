@@ -418,12 +418,20 @@ LocalMappingSettings readLocalMapping(Reader& reader) {
   mapping.attachDepthMismatchMeters =
       reader.optional<double>(section, prefix, "attachDepthMismatchMeters",
                               mapping.attachDepthMismatchMeters);
+  // 深度取样：后加键用 optional，旧配置仍按「单像素」加载（R-034）。
+  mapping.depthSampleRadiusPixels = reader.optional<int>(
+      section, prefix, "depthSampleRadiusPixels", mapping.depthSampleRadiusPixels);
+  mapping.depthSampleDiscontinuityMeters = reader.optional<double>(
+      section, prefix, "depthSampleDiscontinuityMeters", mapping.depthSampleDiscontinuityMeters);
 
   checkDoubleAtLeast(reader, prefix + ".minParallaxDeg", mapping.minParallaxDeg, 0.0);
   checkDoubleAtLeast(reader, prefix + ".maxReprojectionError", mapping.maxReprojectionError, 1e-9);
   checkIntAtLeast(reader, prefix + ".minObservations", mapping.minObservations, 1);
   checkDoubleAtLeast(reader, prefix + ".fuseSearchRadiusPixels", mapping.fuseSearchRadiusPixels,
                      1e-9);
+  checkIntAtLeast(reader, prefix + ".depthSampleRadiusPixels", mapping.depthSampleRadiusPixels, 0);
+  checkDoubleAtLeast(reader, prefix + ".depthSampleDiscontinuityMeters",
+                     mapping.depthSampleDiscontinuityMeters, 0.0);
   checkRange(reader, prefix + ".redundantKeyFrameRatio", mapping.redundantKeyFrameRatio, 0.0,
              1.0 + 1e-12, "");
 

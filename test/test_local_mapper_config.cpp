@@ -55,7 +55,24 @@ TEST(LocalMapperConfig, RejectsInvalidConfigs) {
   zeroReprojection.triangulation.maxReprojectionErrorPixels = 0.0;
   expectRejected(zeroReprojection);
 
+  // 深度取样参数非法同样在构造期拦住：负半径会让窗口下标越界，负跳变门限
+  // 会让每个样本都被判成「边缘混像素」而静默丢掉整帧建点。
+  mapping::LocalMapperConfig negativeSampleRadius;
+  negativeSampleRadius.depthSampleRadiusPixels = -1;
+  expectRejected(negativeSampleRadius);
+
+  mapping::LocalMapperConfig negativeDiscontinuity;
+  negativeDiscontinuity.depthSampleDiscontinuityMeters = -0.01;
+  expectRejected(negativeDiscontinuity);
+
   EXPECT_NO_THROW(mapping::LocalMapper{});
+}
+
+TEST(LocalMapperConfig, DepthSampleDefaultsAreOff) {
+  // R-034：新增参数默认取「不改行为」的一侧，取样半径 0 = 单像素最近格。
+  const mapping::LocalMapperConfig config;
+  EXPECT_EQ(config.depthSampleRadiusPixels, 0);
+  EXPECT_DOUBLE_EQ(config.depthSampleDiscontinuityMeters, 0.0);
 }
 
 TEST(LocalMapperConfig, ConfigIsReturnedVerbatim) {
