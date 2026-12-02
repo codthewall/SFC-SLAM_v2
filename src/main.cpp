@@ -12,14 +12,16 @@ namespace {
 struct Options {
   std::string settingsPath;            ///< 配置文件的路径。
   std::size_t maxFrames = 0;           ///< 处理帧数上限，0 表示不限制。
+  std::string oraclePosePath;          ///< 真值轨迹路径；空表示不做 oracle 注入。
 };
 
 /**
  * @brief 解析命令行参数。
  *
- * 支持 `sfc_slam_run <settings.yaml> [--max-frames N]`。限制帧数是为了让
- * 参数筛选不必跑完整段序列（fr2_desk 全量约 250 s，前 300 帧约 40 s）。
+ * 支持 `sfc_slam_run <settings.yaml> [--max-frames N] [--oracle-pose GT.txt]`。
+ * 限制帧数是为了让参数筛选不必跑完整段序列（fr2_desk 全量约 250 s，前 400 帧约 26 s）。
  * 注意截断会改变关键帧分支走向，所以限帧结果只用于筛选，不用于验收（R-040）。
+ * `--oracle-pose` 打开诊断模式：每帧用真值位姿当初值，量单帧观测的位姿下界。
  *
  * @param argc 参数个数。
  * @param argv 参数数组。
@@ -44,6 +46,14 @@ bool parseOptions(int argc, char** argv, Options& options) {
       }
       continue;
     }
+    if (argument == "--oracle-pose") {
+      if (index + 1 >= argc) {
+        spdlog::error("--oracle-pose 后面要跟真值轨迹路径");
+        return false;
+      }
+      parsed.oraclePosePath = argv[++index];
+      continue;
+    }
     if (!parsed.settingsPath.empty()) {
       spdlog::error("多余的位置参数：{}", argument);
       return false;
@@ -51,7 +61,7 @@ bool parseOptions(int argc, char** argv, Options& options) {
     parsed.settingsPath = argument;
   }
   if (parsed.settingsPath.empty()) {
-    spdlog::error("用法：sfc_slam_run <settings.yaml> [--max-frames N]");
+    spdlog::error("用法：sfc_slam_run <settings.yaml> [--max-frames N] [--oracle-pose GT.txt]");
     return false;
   }
   options = parsed;
@@ -69,6 +79,10 @@ int main(int argc, char** argv) {
   try {
     sfc_slam::system::System slam{options.settingsPath};
     spdlog::info("系统版本 {}", slam.version());
+    if (!options.oraclePosePath.empty()) {
+      slam.loadOraclePoses(options.oraclePosePath);
+      spdlog::warn("oracle 注入：每帧用真值位姿当初值，写出的轨迹量的是单帧观测下界，不是可交付精度");
+    }
     if (options.maxFrames > 0) {
       spdlog::warn("限帧运行：最多处理 {} 帧，结果只作筛选、不进验收", options.maxFrames);
     }

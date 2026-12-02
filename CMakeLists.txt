@@ -88,6 +88,7 @@ add_library(sfc_io
   src/io/frame.cpp
   src/io/frame_source.cpp
   src/io/trajectory_writer.cpp
+  src/io/pose_oracle.cpp
     src/io/trajectory_smoother.cpp
   src/io/trajectory_evaluation.cpp
 )
@@ -317,6 +318,7 @@ sfc_add_test(io
     test/test_trajectory_smoother.cpp
   test/test_trajectory_evaluation.cpp
   test/test_trajectory_evaluation_similarity.cpp
+  test/test_pose_oracle.cpp
 )
 sfc_add_test(map test/test_covisibility_graph.cpp test/test_map.cpp)
 # optimization 拆两个源文件：雅可比对拍（reprojection_edge）与求解器行为（optimizer）。

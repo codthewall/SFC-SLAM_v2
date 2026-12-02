@@ -19,12 +19,14 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "camera/camera.h"
 #include "features/feature_extractor.h"
 #include "features/line_extractor.h"
 #include "io/settings.h"
+#include "io/trajectory_writer.h"
 #include "map/map.h"
 #include "mapping/local_mapper.h"
 #include "mapping/depth_fold.h"
@@ -161,6 +163,10 @@ struct System::Impl {
    * 失效一帧。
    */
   std::vector<std::uint64_t> matchedPointIds;
+  /// oracle 位姿注入用的真值轨迹（升序）；为空表示关闭。
+  std::vector<io::TrajectorySample> oraclePoses;
+  /// 注入时用来把真值换算到「首帧相机 = 单位阵」的口径，与正常运行同一个世界系。
+  std::optional<utils::Mat4> oracleOrigin;
   /// 分段耗时累加（P0-2 埋点），运行结束在 shutdown 里汇总输出一次。
   StageTimings timings;
 
@@ -184,6 +190,16 @@ struct System::Impl {
    */
   void foldTrackingDepths(const features::Features& features,
                           const tracking::TrackResult& result);
+  /**
+   * @brief 取该时刻的真值位姿，已换算到首帧相机坐标系。
+   *
+   * 只在 oracle 轨迹非空时返回非空值；时间戳落在真值覆盖范围外时返回空，调用方
+   * 退回运动模型（不打断运行，只是这一帧不再是 oracle 帧）。
+   *
+   * @param timestamp 帧时间戳（秒）。
+   * @return 首帧相机坐标系下的真值位姿。
+   */
+  std::optional<utils::Mat4> oracleInitialPose(double timestamp);
   /// 融合 → 三角化 → 局部 BA → 剔除 → 闭环。前四步顺序不可交换。
   void runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame* seedFrame);
 

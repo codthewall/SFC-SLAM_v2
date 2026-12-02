@@ -194,6 +194,36 @@ bool System::trackNext() {
   return true;
 }
 
+void System::loadOraclePoses(const std::string& path) {
+  if (path.empty()) {
+    mImpl->oraclePoses.clear();
+    mImpl->oracleOrigin.reset();
+    spdlog::info("System: oracle 位姿注入已关闭");
+    return;
+  }
+  auto parsed = io::parseTrajectoryFile(path);
+  if (const auto* errors = std::get_if<io::TrajectoryErrors>(&parsed)) {
+    std::string detailed;
+    for (const io::TrajectoryError& error : *errors) {
+      detailed += "\n  " + error.describe();
+    }
+    throw std::invalid_argument("System: oracle 真值读取失败 " + path + detailed);
+  }
+  std::vector<io::TrajectorySample> samples = std::get<std::vector<io::TrajectorySample>>(std::move(parsed));
+  if (samples.empty()) {
+    throw std::invalid_argument("System: oracle 真值文件里没有有效采样 " + path);
+  }
+  // 插值用 lower_bound，顺序必须自己保证；真值文件通常已升序，这里只是防御。
+  std::sort(samples.begin(), samples.end(),
+            [](const io::TrajectorySample& left, const io::TrajectorySample& right) {
+              return left.timestamp < right.timestamp;
+            });
+  mImpl->oraclePoses = std::move(samples);
+  mImpl->oracleOrigin.reset();
+  spdlog::info("System: oracle 位姿注入已启用，真值 {} 条（{} → {} s）", mImpl->oraclePoses.size(),
+               mImpl->oraclePoses.front().timestamp, mImpl->oraclePoses.back().timestamp);
+}
+
 void System::shutdown() {
   if (mShutdown) {
     return;

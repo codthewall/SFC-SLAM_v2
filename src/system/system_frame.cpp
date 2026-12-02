@@ -25,6 +25,7 @@
 #include "camera/camera.h"
 #include "io/frame.h"
 #include "io/frame_source.h"
+#include "io/pose_oracle.h"
 #include "map/key_frame.h"
 #include "map/map.h"
 #include "mapping/depth_fold.h"
@@ -102,6 +103,13 @@ FrameReport System::Impl::initializeFrame(const io::Frame& frame,
   const tracking::InitializationResult& result = std::get<tracking::InitializationResult>(outcome);
   currentKeyFrame = result.keyFrame;
   initialized = true;
+  // oracle 注入的基准：本系统的世界原点就是首帧相机，而真值有自己的世界系，
+  // 两者差一个刚体变换。这里记下首帧真值，之后每帧真值左乘它的逆，轨迹才落在
+  // 与正常运行相同的坐标系里；不这么做，注入臂与对照臂的轨迹会差一个整体平移，
+  // 连「单帧误差」都会被这个常量污染。
+  if (!oraclePoses.empty()) {
+    oracleOrigin = io::interpolatePose(oraclePoses, frame.timestamp);
+  }
   // 首帧即世界原点，运动模型从这里开始积累速度；先 reset 再 update 是为了让
   // 「重新初始化」的情况也丢掉旧轨迹，否则外推会沿着上一段运动走。
   motionModel.reset();
@@ -114,6 +122,22 @@ FrameReport System::Impl::initializeFrame(const io::Frame& frame,
   spdlog::info("System: 时间戳 {:.3f} 初始化完成，{} 个地图点", frame.timestamp,
                result.mapPoints.size());
   return report;
+}
+
+std::optional<utils::Mat4> System::Impl::oracleInitialPose(double timestamp) {
+  if (oraclePoses.empty()) {
+    return std::nullopt;
+  }
+  const std::optional<utils::Mat4> absolute = io::interpolatePose(oraclePoses, timestamp);
+  if (!absolute.has_value()) {
+    return std::nullopt;
+  }
+  // 初始化帧没走到这里（它不跟踪）时兜底：把第一次问到的真值当基准，宁可整体
+  // 偏一帧，也不要让整条轨迹带着真值世界系的常量偏移。
+  if (!oracleOrigin.has_value()) {
+    oracleOrigin = *absolute;
+  }
+  return oracleOrigin->inverse() * (*absolute);
 }
 
 FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Features& features) {
@@ -134,11 +158,19 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   tracking::TrackInput input;
   input.timestamp = frame.timestamp;
   input.features = features;
-  // 预测失败（历史不足、时间戳回退）时退回参考帧位姿：宁可初值偏差大一点，
-  // 也不要用一个外推自洽但错误的位姿去引导匹配。
-  input.initialPose = predicted.value_or(currentKeyFrame->pose());
-  // 只有恒速模型真的给出了预测，才允许把它当 BA 的软先验；兜底位姿不是预测。
-  input.initialPoseIsPrediction = predicted.has_value();
+  // oracle 诊断：初值直接取真值，量的是「单帧观测能把位姿拉准到多少」，而不是
+  // 「整条轨迹能走多准」——累积漂移与单帧观测偏置由此分开（见 System::loadOraclePoses）。
+  if (const std::optional<utils::Mat4> oracle = oracleInitialPose(frame.timestamp);
+      oracle.has_value()) {
+    input.initialPose = *oracle;
+    input.initialPoseIsPrediction = false;
+  } else {
+    // 预测失败（历史不足、时间戳回退）时退回参考帧位姿：宁可初值偏差大一点，
+    // 也不要用一个外推自洽但错误的位姿去引导匹配。
+    input.initialPose = predicted.value_or(currentKeyFrame->pose());
+    // 只有恒速模型真的给出了预测，才允许把它当 BA 的软先验；兜底位姿不是预测。
+    input.initialPoseIsPrediction = predicted.has_value();
+  }
   input.reference = currentKeyFrame;
   input.camera = camera.get();
   // 局部地图 = 参考帧 + 共视邻居：只投影参考帧自己的点，会让可用地图点在换参考帧
