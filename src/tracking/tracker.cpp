@@ -94,6 +94,13 @@ struct RefinementOutput {
   utils::Mat4 pose = utils::identityTransform();
   std::size_t inlierCount = 0;
   bool refined = false;
+  /**
+   * @brief 精化被采纳时的逐条内点标记（与 `correspondences` 同序同长）。
+   *
+   * 只在 `refined` 为真时有效：未采纳时内点集仍是调用方手上那一份，再复制一遍
+   * 只会多一次分配。空向量即「没有新标记，沿用旧的」。
+   */
+  std::vector<std::uint8_t> inlierMask;
 };
 
 /**
@@ -140,23 +147,31 @@ struct RefinementOutput {
   }
 
   const utils::Mat4& refinedPose = std::get<utils::Mat4>(refined);
+  std::vector<std::uint8_t> refinedMask;
   const std::size_t refinedInliers =
-      detail::countInliers(*input.correspondences, camera, refinedPose, input.thresholdPixels);
+      detail::countInliersWithMask(*input.correspondences, camera, refinedPose,
+                                   input.thresholdPixels, &refinedMask);
   if (refinedInliers >= output.inlierCount) {
     output.pose = refinedPose;
     output.inlierCount = refinedInliers;
     output.refined = true;
+    output.inlierMask = std::move(refinedMask);
   }
   return output;
 }
 
-/// 把 BA 精化的结果写回跟踪结果（位姿、内点数、精化标记）。
+/// 把 BA 精化的结果写回跟踪结果（位姿、内点数、逐条内点标记、精化标记）。
 void applyRefinement(const optimization::Optimizer& optimizer, const camera::Camera& camera,
                      const RefinementInput& input, TrackResult& result) {
-  const RefinementOutput refined = refineTrackedPose(optimizer, camera, input);
+  RefinementOutput refined = refineTrackedPose(optimizer, camera, input);
   result.pose = refined.pose;
   result.inlierCount = refined.inlierCount;
   result.refined = refined.refined;
+  // 未采纳时 refined.inlierMask 为空，此时保留 PnP 阶段那一份——它描述的就是
+  // 「当前这个位姿下谁是内点」，与刚写回的 inlierCount 仍然同口径。
+  if (refined.refined) {
+    result.inlierMask = std::move(refined.inlierMask);
+  }
 }
 
 /**
@@ -222,9 +237,10 @@ void applyLineRefinement(const TrackInput& input, const TrackerConfig& config,
     return;
   }
 
+  std::vector<std::uint8_t> refinedMask;
   const std::size_t refinedInliers =
-      detail::countInliers(correspondences, *input.camera, refined->pose,
-                           config.pnpReprojectionError);
+      detail::countInliersWithMask(correspondences, *input.camera, refined->pose,
+                                   config.pnpReprojectionError, &refinedMask);
   result.lineInitialCost = refined->initialCost;
   result.lineFinalCost = refined->finalCost;
   result.lineRefinedInliers = refinedInliers;
@@ -234,6 +250,7 @@ void applyLineRefinement(const TrackInput& input, const TrackerConfig& config,
   result.pose = refined->pose;
   result.inlierCount = refinedInliers;
   result.lineRefined = true;
+  result.inlierMask = std::move(refinedMask);
 }
 
 /// 用 Tracker 配置拼一份 PnP 请求（把配置字段搬到求解器入参）。
@@ -359,8 +376,9 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   // RANSAC 的内点集是在若干候选模型里挑出的最优模型上统计的，与最终位姿
   // （尤其 BA 之后）不是同一口径。两个口径混着比，会把「BA 让内点变多」
   // 判成「变少」，于是精化结果被无谓地丢弃。
-  const std::size_t pnpInlierCount =
-      detail::countInliers(matching.correspondences, camera, *pnpPose, mConfig.pnpReprojectionError);
+  const std::size_t pnpInlierCount = detail::countInliersWithMask(
+      matching.correspondences, camera, *pnpPose, mConfig.pnpReprojectionError,
+      &result.inlierMask);
   result.inlierCount = pnpInlierCount;
 
   // 早退：内点已经不够，再跑 BA 只是把噪声拟合得更平滑，不会救回这一帧。

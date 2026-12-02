@@ -20,10 +20,12 @@
 #include "io/trajectory_smoother.h"
 #include "io/trajectory_writer.h"
 #include "mapping/intrinsics_refinement.h"
+#include "system/system_observation.h"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -121,39 +123,67 @@ System::~System() {
 const io::Settings& System::settings() const { return mImpl->settings; }
 
 FrameReport System::trackRgbd(const io::Frame& frame) {
-  FrameReport report;
   if (mShutdown) {
+    FrameReport report;
     report.message = "系统已关闭，本帧被忽略";
     return report;
   }
+  // 观测装配刻意放在「已经拿到结论之后」这一个点上：流水线有五个 return 分支
+  // （空帧、提取为空、初始化、跟踪、关闭），逐分支插桩必漏，且漏的那一支往往
+  // 正是失败帧——而失败帧正是最需要看现场的那一帧。
+  const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+  FrameReport report = mImpl->processFrame(frame);
+  if (mImpl->observer != nullptr) {
+    const double frameMillis =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+            .count();
+    mImpl->publishObservation(frame, report, frameMillis);
+  }
+  return report;
+}
+
+void System::setObserver(SystemObserver* observer) { mImpl->observer = observer; }
+
+SystemObserver* System::observer() const { return mImpl->observer; }
+
+FrameReport System::Impl::processFrame(const io::Frame& frame) {
+  FrameReport report;
   if (frame.empty()) {
     report.message = "空帧：彩色图或深度图为空，本帧被忽略";
     spdlog::warn("System: {}", report.message);
     return report;
   }
 
-  ++mImpl->framesProcessed;
-  ++mImpl->timings.frames;
+  ++framesProcessed;
+  ++timings.frames;
+  // 每帧的现场先清零：失败帧不该继承上一帧的位姿与逐条对应，否则 UI 会把上一帧
+  // 的匹配线画在这一帧的图上——错帧的画法比不画更误导排查。
+  lastTrackResult.reset();
+  lastPose.reset();
+  lastRelocalized = false;
+  referenceKeyFrameId = 0;
   // 立即调用 lambda 让计时对象的作用域精确等于这一次提取，同时保住 const。
   // 降级判据只看上一帧：纹理是连续变化的，上一帧塌了本帧大概率还塌，
   // 恢复后下一帧自动回到主阈值，不需要额外的迟滞状态。
-  const bool needsRelaxed = mImpl->lastFeatureCount > 0 &&
-                            static_cast<double>(mImpl->lastFeatureCount) <
-                                kAdaptiveFeatureRatio *
-                                    static_cast<double>(mImpl->settings.orbExtractor.nFeatures);
-  const features::Features extracted = [&] {
-    const ScopedStageTimer stage(mImpl->timings.extractMillis);
+  const bool needsRelaxed =
+      lastFeatureCount > 0 &&
+      static_cast<double>(lastFeatureCount) <
+          kAdaptiveFeatureRatio * static_cast<double>(settings.orbExtractor.nFeatures);
+  // 写成成员 `lastFeatures` 而不是局部变量：观测装配需要它，而装配发生在
+  // `trackFrame` 返回之后——那时局部变量已经没了。
+  lastFeatures = [&] {
+    const ScopedStageTimer stage(timings.extractMillis);
     if (needsRelaxed) {
       spdlog::debug("System: 时间戳 {:.3f} 上一帧只有 {} 个特征，本帧用降级阈值 {} 提取",
-                    frame.timestamp, mImpl->lastFeatureCount,
-                    mImpl->settings.orbExtractor.relaxedFastThreshold);
-      return mImpl->extractor->extractRelaxed(frame.color, cv::Mat());
+                    frame.timestamp, lastFeatureCount,
+                    settings.orbExtractor.relaxedFastThreshold);
+      return extractor->extractRelaxed(frame.color, cv::Mat());
     }
-    return mImpl->extractor->extract(frame.color, cv::Mat());
+    return extractor->extract(frame.color, cv::Mat());
   }();
-  mImpl->lastFeatureCount = extracted.keyPoints.size();
-  if (extracted.empty()) {
-    ++mImpl->framesFailed;
+  lastFeatureCount = lastFeatures.keyPoints.size();
+  if (lastFeatures.empty()) {
+    ++framesFailed;
     report.status = FrameStatus::kTrackFailed;
     report.message = "特征提取为空，本帧按失败记账";
     spdlog::warn("System: 时间戳 {:.3f} {}", frame.timestamp, report.message);
@@ -163,17 +193,41 @@ FrameReport System::trackRgbd(const io::Frame& frame) {
   // 线段通道：显式判空指针。通道关闭时提取器根本不存在，这里连函数调用都没有。
   // 不并进 extractMillis：LSD 是点法提取的 1.8 倍开销（实测 28.9 vs 16 ms），
   // 混在一个桶里会让「extract 16 ms」这条既有观察失去对照意义。
-  if (mImpl->lineExtractor != nullptr) {
-    const ScopedStageTimer stage(mImpl->timings.lineMillis);
-    mImpl->currentLines = mImpl->lineExtractor->extract(frame.color);
+  if (lineExtractor != nullptr) {
+    const ScopedStageTimer stage(timings.lineMillis);
+    currentLines = lineExtractor->extract(frame.color);
   } else {
-    mImpl->currentLines.segments.clear();
+    currentLines.segments.clear();
   }
 
-  if (!mImpl->initialized) {
-    return mImpl->initializeFrame(frame, extracted);
+  if (!initialized) {
+    return initializeFrame(frame, lastFeatures);
   }
-  return mImpl->trackFrame(frame, extracted);
+  return trackFrame(frame, lastFeatures);
+}
+
+void System::Impl::publishObservation(const io::Frame& frame, const FrameReport& report,
+                                      double frameMillis) {
+  ObservationInput input;
+  // framesProcessed 在 processFrame 里已经 +1，所以本帧序号是它减一。
+  input.frameIndex = framesProcessed > 0 ? framesProcessed - 1 : 0;
+  input.timestamp = frame.timestamp;
+  input.status = report.status;
+  input.message = &report.message;
+  input.imageWidth = frame.color.cols;
+  input.imageHeight = frame.color.rows;
+  input.features = &lastFeatures;
+  input.result = lastTrackResult.has_value() ? &*lastTrackResult : nullptr;
+  // 按编号回查而不是存指针：插帧后的剔除可能把旧关键帧从地图里摘掉，此时查不到，
+  // 装配侧会退回「只有当前帧像素、没有匹配线」的降级形态，而不是解引用悬空指针。
+  input.referenceKeyFrame = referenceKeyFrameId != 0 ? map.keyFrame(referenceKeyFrameId) : nullptr;
+  input.camera = camera.get();
+  input.map = &map;
+  input.pose = lastPose;
+  input.frameMillis = frameMillis;
+  input.relocalizing = lastRelocalized;
+  const FrameObservation observation = assembleObservation(input, observationWatermark);
+  observer->onFrame(observation);
 }
 
 bool System::trackNext() {

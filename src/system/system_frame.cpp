@@ -103,6 +103,12 @@ FrameReport System::Impl::initializeFrame(const io::Frame& frame,
   const tracking::InitializationResult& result = std::get<tracking::InitializationResult>(outcome);
   currentKeyFrame = result.keyFrame;
   initialized = true;
+  // 首帧位姿就是世界原点：观测层的「本帧有位姿」在这一支也必须成立，否则 UI 会
+  // 把第一帧画成「没有位姿」，而它恰恰是整段轨迹的起点。
+  if (observer != nullptr && currentKeyFrame != nullptr) {
+    lastPose = utils::identityTransform();
+    referenceKeyFrameId = currentKeyFrame->id();
+  }
   // oracle 注入的基准：本系统的世界原点就是首帧相机，而真值有自己的世界系，
   // 两者差一个刚体变换。这里记下首帧真值，之后每帧真值左乘它的逆，轨迹才落在
   // 与正常运行相同的坐标系里；不这么做，注入臂与对照臂的轨迹会差一个整体平移，
@@ -153,6 +159,12 @@ FrameReport System::Impl::trackFrame(const io::Frame& frame, const features::Fea
   // 等于把 BA 的收益推迟到下一次插帧才吃到。
   if (asyncBa != nullptr) {
     asyncBa->applyReady();
+  }
+  // 观测层：参考关键帧在**插帧之前**取。`afterTracking` 里的 decider 可能插入新
+  // 关键帧并替换 `currentKeyFrame`，之后再去读，匹配线的参考端就换成了另一个视角。
+  // 只有在装了观察者时才记账，未装时这一段与接观测层之前的机器码等价。
+  if (observer != nullptr) {
+    referenceKeyFrameId = currentKeyFrame->id();
   }
   const std::optional<utils::Mat4> predicted = motionModel.predict(frame.timestamp);
   tracking::TrackInput input;
@@ -238,6 +250,15 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   }
   motionModel.update(frame.timestamp, result.pose);
   trajectory.push_back(TrajectoryEntry{frame.timestamp, result.pose});
+  // 观测层的现场快照：位姿与逐条对应都在这里落账。
+  //
+  // `lastTrackResult` 是整份拷贝（每次几百条 `TrackedCorrespondence`，约 30 KB），
+  // 所以只在装了观察者时才做——不开可视化的运行不该为它付一次内存拷贝。
+  if (observer != nullptr) {
+    lastPose = result.pose;
+    lastRelocalized = result.relocalized;
+    lastTrackResult = result;
+  }
   // 本帧配到的点集成为下一帧的「上一帧」：tie-break 的历史只认最近一次成功跟踪。
   // 重定位帧这里是空集（`TrackResult::matchedPointIds` 不填），等于把历史清掉——
   // 认回的参考帧换了一整片几何，旧点集没有可比性。

@@ -49,16 +49,19 @@ constexpr int kMaxTrialsAfterFailure = 10;
 constexpr double kMinimumDepth = ReprojectionEdge::kMinimumDepth;
 
 /**
- * @brief 深度边的 1x1 信息矩阵：`σ(z) = depthSigmaMeters + depthSigmaRelativeMeters·|z|`。
+ * @brief 深度边的 1x1 信息矩阵：`σ(z) = a + b·|z| + c·z²`。
  *
- * 相对项为 0 时算式退化成 `1/σ²`，与加这一项之前逐位相同（R-034：默认路径不变）。
- * 取 `|z|` 而不是 `z`：点在相机后方时 `DepthResidualEdge` 自己会把残差置成退化量级，
- * 这里不该出现负方差。
+ * c·z² 那一项的依据：结构光深度由视差 d 换算，`z = f·b/d`、`σ_z ≈ z²·σ_d/(f·b)`，
+ * 所以误差量级随 z² 长；b·|z| 只是它在 1~5 m 上的一阶近似。三者都取 0 时退化成
+ * 常数 σ，与加这些项之前逐位相同。
  */
 Eigen::Matrix<double, 1, 1> depthInformationFor(const OptimizerConfig& config, double depth) {
   double sigma = config.depthSigmaMeters;
   if (config.depthSigmaRelativeMeters > 0.0) {
     sigma += config.depthSigmaRelativeMeters * std::abs(depth);
+  }
+  if (config.depthSigmaQuadraticMeters > 0.0) {
+    sigma += config.depthSigmaQuadraticMeters * depth * depth;
   }
   Eigen::Matrix<double, 1, 1> information;
   information(0, 0) = 1.0 / (sigma * sigma);

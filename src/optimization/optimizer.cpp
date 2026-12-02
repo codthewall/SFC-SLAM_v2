@@ -35,6 +35,10 @@ std::string validateConfig(const OptimizerConfig& config) {
     // 0 是合法的，表示「σ 与距离无关」，与加这一项之前完全一致。
     return "depthSigmaRelativeMeters 必须 >= 0（0 表示不考虑距离对深度噪声的影响）";
   }
+  if (config.depthSigmaQuadraticMeters < 0.0) {
+    // 0 是合法的，表示「σ 里没有 z² 项」，与加这一项之前完全一致。
+    return "depthSigmaQuadraticMeters 必须 >= 0（0 表示 σ 里没有 z² 项）";
+  }
   if (config.depthHuberDeltaMeters < 0.0) {
     return "depthHuberDeltaMeters 必须 >= 0（0 表示深度边不使用鲁棒核）";
   }

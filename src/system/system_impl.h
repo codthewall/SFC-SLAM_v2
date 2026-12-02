@@ -37,6 +37,7 @@
 #include "system/module_configs.h"
 #include "system/stage_timings.h"
 #include "system/system.h"
+#include "system/system_observation.h"
 #include "tracking/initializer.h"
 #include "tracking/keyframe_decision.h"
 #include "tracking/motion_model.h"
@@ -170,8 +171,48 @@ struct System::Impl {
   /// 分段耗时累加（P0-2 埋点），运行结束在 shutdown 里汇总输出一次。
   StageTimings timings;
 
+  /**
+   * @brief 逐帧观测回调（可视化前端用）；为空表示没人要，装配整段跳过。
+   *
+   * 裸指针不持有所有权：观察者的生命周期由调用方保证，且必须长于 `System`
+   * 或在使用期间被卸下（见 `System::setObserver` 的契约）。
+   */
+  SystemObserver* observer = nullptr;
+  /// 观测层的水位线：只报「上次之后新增」的关键帧与地图点。
+  ObservationWatermark observationWatermark;
+  /**
+   * @brief 本帧装配观测用的现场快照（只在 `observer` 非空时才填）。
+   *
+   * 为什么留成成员而不是从 `processFrame` 一路传参：`FrameReport` 是公开结构、
+   * 只该装结论，不该装几百个特征；而 `trackFrame` 与 `afterTracking` 之间的
+   * 数据本来就靠 Impl 成员传递（见 `currentLines` 的同款理由）。
+   */
+  features::Features lastFeatures;
+  std::optional<tracking::TrackResult> lastTrackResult;
+  std::optional<utils::Mat4> lastPose;
+  /**
+   * @brief 本帧参考关键帧的编号（0 表示没有）。
+   *
+   * 必须在 `trackFrame` 里抓：`afterTracking` 可能插入新关键帧并替换
+   * `currentKeyFrame`，之后再去取就拿到的是「插帧后的参考帧」，投影出来的参考
+   * 像素整体偏到另一个视角上。存编号而不是指针，是因为插帧后的剔骨可能把旧
+   * 关键帧从地图里摘掉，届时指针会悬空。
+   */
+  std::uint64_t referenceKeyFrameId = 0;
+  /// 本帧是否由重定位认回（`FrameObservation::relocalizing` 的来源）。
+  bool lastRelocalized = false;
+
   /// 按需打开数据源；注入的帧源直接可用，因此这里只在自建时才碰磁盘。
   bool ensureFrameSource();
+  /**
+   * @brief 处理一帧的完整流水线（原 `System::trackRgbd` 的主体）。
+   *
+   * 挪进 Impl 的唯一理由：观测装配需要在「帧处理结束之后、返回之前」有一个
+   * 单点收尾位置。`trackRgbd` 有五个 return 分支，逐个插桩必漏。
+   */
+  FrameReport processFrame(const io::Frame& frame);
+  /// 装配并投递本帧观测；`observer` 为空时立即返回，不做任何遍历。
+  void publishObservation(const io::Frame& frame, const FrameReport& report, double frameMillis);
   /// 用首帧建立初始地图。
   FrameReport initializeFrame(const io::Frame& frame, const features::Features& features);
   /// 跟踪一帧（含丢失判定）。

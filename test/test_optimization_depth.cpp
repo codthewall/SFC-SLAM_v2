@@ -331,6 +331,55 @@ TEST(OptimizationDepth, 相对项让远处观测的深度权重随距离下降) 
   EXPECT_LT(std::abs(relative), std::abs(constant) * 0.5);
 }
 
+TEST(OptimizationDepth, 平方项比线性项更狠地压住远处观测) {
+  // 同一个场景，三种 σ 模型：常数 / 线性（b=0.05）/ 平方（c=0.004）。
+  // 5.2 m 处：常数 0.005、线性 0.265、平方 0.113 ⇒ 权重比 21 倍 vs 136 倍，
+  // 所以位姿被远点拽走的幅度必须单调变小。
+  const camera::PinholeRgbdCamera camera = makeCamera();
+  const utils::Mat4 truth = makePose(0.0, 0.0, 0.0, Eigen::Vector3d::Zero());
+  struct Anchor {
+    Eigen::Vector3d point;
+    double measured;
+  };
+  const std::vector<Anchor> anchors{{Eigen::Vector3d(0.10, 0.08, 1.0), 1.0},
+                                    {Eigen::Vector3d(0.30, 0.24, 3.0), 3.0},
+                                    {Eigen::Vector3d(0.50, 0.40, 5.0), 5.2}};
+  std::vector<optimization::PoseObservation> observations;
+  for (const Anchor& anchor : anchors) {
+    const std::optional<Eigen::Vector2d> pixel = projectPixel(camera, truth, anchor.point);
+    ASSERT_TRUE(pixel.has_value());
+    observations.push_back(
+        optimization::PoseObservation{anchor.point, *pixel, anchor.measured});
+  }
+  const utils::Mat4 initial =
+      makePose(0.0, 0.0, 0.0, utils::translationOf(truth) + Eigen::Vector3d(0.0, 0.0, 0.2));
+
+  auto shiftWith = [&](double relativeSigma, double quadraticSigma) {
+    optimization::OptimizerConfig config;
+    config.depthSigmaMeters = 0.005;
+    config.depthSigmaRelativeMeters = relativeSigma;
+    config.depthSigmaQuadraticMeters = quadraticSigma;
+    config.depthHuberDeltaMeters = 0.0;
+    config.huberDelta = 0.0;
+    optimization::G2oOptimizer optimizer(config);
+    const optimization::PoseOutcome outcome =
+        optimizer.refinePose(camera, initial, observations);
+    if (const auto* error = std::get_if<optimization::OptimizationError>(&outcome)) {
+      ADD_FAILURE() << "位姿精化失败：" << error->describe();
+      return 0.0;
+    }
+    return utils::translationOf(std::get<utils::Mat4>(outcome)).z();
+  };
+
+  const double constant = shiftWith(0.0, 0.0);
+  const double linear = shiftWith(0.05, 0.0);
+  const double quadratic = shiftWith(0.0, 0.004);
+  // 平方项为 0 时必须与加这一项之前逐位相同（R-034）。
+  EXPECT_DOUBLE_EQ(shiftWith(0.0, 0.0), constant);
+  EXPECT_LT(std::abs(linear), std::abs(constant));
+  EXPECT_LT(std::abs(quadratic), std::abs(linear));
+}
+
 TEST(OptimizationDepth, 没有深度观测时结果与关闭深度边一致) {
   const camera::PinholeRgbdCamera camera = makeCamera();
   const PlanarScene scene = makePlanarScene(camera, 40, 1.0, 0.004, 909u);

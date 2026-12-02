@@ -523,6 +523,9 @@ OptimizationSettings readOptimization(Reader& reader) {
       reader.require<double>(section, prefix, "depthSigmaMeters", optimization.depthSigmaMeters);
   optimization.depthSigmaRelativeMeters = reader.optional<double>(
       section, prefix, "depthSigmaRelativeMeters", optimization.depthSigmaRelativeMeters);
+  optimization.depthSigmaQuadraticMeters =
+      reader.optional<double>(section, prefix, "depthSigmaQuadraticMeters",
+                              optimization.depthSigmaQuadraticMeters);
   optimization.depthHuberMeters =
       reader.require<double>(section, prefix, "depthHuberMeters", optimization.depthHuberMeters);
   optimization.depthOutlierMeters = reader.optional<double>(
@@ -535,6 +538,8 @@ OptimizationSettings readOptimization(Reader& reader) {
   checkDoubleAtLeast(reader, prefix + ".depthSigmaMeters", optimization.depthSigmaMeters, 0.0);
   checkDoubleAtLeast(reader, prefix + ".depthSigmaRelativeMeters",
                      optimization.depthSigmaRelativeMeters, 0.0);
+  checkDoubleAtLeast(reader, prefix + ".depthSigmaQuadraticMeters",
+                     optimization.depthSigmaQuadraticMeters, 0.0);
   checkDoubleAtLeast(reader, prefix + ".depthHuberMeters", optimization.depthHuberMeters, 0.0);
   checkDoubleAtLeast(reader, prefix + ".depthOutlierMeters", optimization.depthOutlierMeters, 0.0);
 

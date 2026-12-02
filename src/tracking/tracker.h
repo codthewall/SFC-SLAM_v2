@@ -375,6 +375,19 @@ struct TrackResult {
    * 判断即可。
    */
   std::vector<TrackedCorrespondence> correspondences;
+  /**
+   * @brief 逐条内点标记，与 `correspondences` 同序同长；非 0 表示该对应通过检验。
+   *
+   * 为什么必须由跟踪器产出、而不是让上层拿位姿自己重算：内点的口径是「用**最终**
+   * 位姿重算重投影误差」，而 `solvePnPRansac` 给的 `pnpInliers` 是在候选模型上统计
+   * 的另一批点，BA 精化与线精化之后两者差别更大。口径复制到第二个地方，就一定会
+   * 在某次改动后不同步，届时屏幕上的红点与 `inlierCount` 对不上，且没有任何报错。
+   *
+   * 空向量表示「没有逐条标记」：只有 `correspondences` 为空时才会这样（例如重定位
+   * 帧，它走描述子匹配，不产出 `correspondences`）。消费方必须按长度判断，不能默认
+   * 长度等于对应数。
+   */
+  std::vector<std::uint8_t> inlierMask;
 };
 
 using TrackOutcome = std::variant<TrackResult, TrackingError>;

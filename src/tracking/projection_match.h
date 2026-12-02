@@ -14,6 +14,7 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -155,5 +156,19 @@ struct RadiusMatch {
 [[nodiscard]] std::size_t countInliers(const std::vector<TrackedCorrespondence>& correspondences,
                                        const camera::Camera& camera, const utils::Mat4& pose,
                                        double thresholdPixels);
+
+/**
+ * @brief 与 `countInliers` 完全同一口径，额外把逐条判定写进 `mask`。
+ *
+ * 为什么不另写一份判定：内点的定义只能有一处实现。`countInliers` 只是本函数的
+ * 「不要 mask」特化，两者共用同一个循环，因此「计数」与「逐条标记」不可能对不上。
+ *
+ * @param mask 输出参数，被 resize 到 `correspondences.size()` 并逐条填 0/1；
+ *             传 `nullptr` 时行为与 `countInliers` 逐位相同。
+ * @return 内点数，与 `countInliers` 的返回值一致。
+ */
+[[nodiscard]] std::size_t countInliersWithMask(
+    const std::vector<TrackedCorrespondence>& correspondences, const camera::Camera& camera,
+    const utils::Mat4& pose, double thresholdPixels, std::vector<std::uint8_t>* mask);
 
 }  // namespace sfc_slam::tracking::detail

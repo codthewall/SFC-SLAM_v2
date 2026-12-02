@@ -446,6 +446,10 @@ struct OptimizationSettings {
   /// 存在理由：RGB-D 的深度噪声随距离增长（近似 `a + b·z²`），单个常数 σ 在 1~5 m 的
   /// 工作范围里必然「近处过松、远处过紧」。默认 0 保持所有既有序列的轨迹不变（R-034）。
   double depthSigmaRelativeMeters = 0.0;
+  /// 深度残差标准差的平方项（米/米²）：`σ(z) = a + b·z + c·z²`；0 = 旧行为。
+  ///
+  /// 存在理由：结构光的 `σ_z ≈ z²·σ_d/(f·b)` 与 z² 成正比，线性项只是 1~5 m 上的一阶近似。
+  double depthSigmaQuadraticMeters = 0.0;
   /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
   double depthHuberMeters = 0.05;
   /// 深度残差硬门（米）：|残差| 超过它的深度边整条摘掉；0 表示关闭。

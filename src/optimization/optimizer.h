@@ -85,6 +85,18 @@ struct OptimizerConfig {
    * 注意：`depthSigmaMeters == 0` 时深度边整条不装配，此时本项配成多少都不生效。
    */
   double depthSigmaRelativeMeters = 0.0;
+  /**
+   * @brief 深度残差标准差的**平方项**（米/米²）：`σ(z) = a + b·z + c·z²`。
+   * 0 表示不加平方项。
+   *
+   * 为什么是平方项而不是继续加线性项：结构光/ToF 的深度误差来自视差量化，
+   * `σ_z ≈ z²·σ_d/(f·b)` 本身就与 z² 成正比；线性项只是它在 1~5 m 里的一阶近似。
+   * 只有一个线性项时，"近处"和"稍远处"被同一个斜率约束，拟合不了真实曲线。
+   *
+   * 与 `depthSigmaRelativeMeters` 的关系：两者同时生效，取和。物理上应该只留一样，
+   * 但保留线性项才能让已有配置（fr2 的 0.02）继续有用，A/B 再决定谁该归零。
+   */
+  double depthSigmaQuadraticMeters = 0.0;
   /// 深度边的 Huber 阈值（米）；0 表示深度边不使用鲁棒核。
   double depthHuberDeltaMeters = 0.05;
   /**

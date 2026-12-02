@@ -240,6 +240,27 @@ TEST(Settings, RejectsNegativeDepthSigmaRelativeMeters) {
   EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
 }
 
+TEST(Settings, LoadsOptionalDepthSigmaQuadraticMeters) {
+  // 平方项决定 σ 在 2 m 以外怎么长，与线性项分开配，才能在 A/B 里独立归零。
+  const std::string injected =
+      replaceOnce(std::string(kValidConfig), "  depthHuberMeters: 0.05",
+                  "  depthHuberMeters: 0.05\n  depthSigmaQuadraticMeters: 0.008");
+  const Settings settings = loadOk(injected);
+  EXPECT_DOUBLE_EQ(settings.optimization.depthSigmaQuadraticMeters, 0.008);
+  // 缺省时必须是「与旧实现一致」的 0（R-034）。
+  EXPECT_DOUBLE_EQ(loadOk(std::string(kValidConfig)).optimization.depthSigmaQuadraticMeters, 0.0);
+}
+
+TEST(Settings, RejectsNegativeDepthSigmaQuadraticMeters) {
+  const std::string broken =
+      replaceOnce(std::string(kValidConfig), "  depthHuberMeters: 0.05",
+                  "  depthHuberMeters: 0.05\n  depthSigmaQuadraticMeters: -0.001");
+  const SettingsErrors errors = loadErr(broken);
+  const SettingsError* error = findError(errors, "Optimization.depthSigmaQuadraticMeters");
+  ASSERT_NE(error, nullptr) << describeErrors(errors);
+  EXPECT_EQ(error->code, SettingsErrorCode::kInvalidValue);
+}
+
 TEST(Settings, LoadsOptionalGravityPriorFlag) {
   const std::string injected = replaceOnce(std::string(kValidConfig), "  verbose: false",
                                            "  gravityPriorEnabled: true\n  verbose: false");

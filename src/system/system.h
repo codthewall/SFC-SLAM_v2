@@ -40,6 +40,13 @@ class Optimizer;
 namespace sfc_slam::system {
 
 /**
+ * @brief 逐帧观测回调的抽象接口；具体定义见 `system/system_observation.h`。
+ *
+ * 这里只前置声明：`System` 只存一个裸指针，公开头不必拖进整份观测结构体。
+ */
+class SystemObserver;
+
+/**
  * @brief 一帧处理后的走向。
  *
  * 刻意把「初始化」「跟踪成功」「插了关键帧」「跟丢」「单帧失败」分开：它们在
@@ -144,6 +151,24 @@ class System {
    * @throw std::invalid_argument 文件读不到或解析失败。
    */
   void loadOraclePoses(const std::string& path);
+
+  /**
+   * @brief 安装逐帧观测回调；传 `nullptr` 卸下。
+   *
+   * 默认没有观察者，此时每帧的观测装配整段跳过（连一次 `Map` 遍历都不做），
+   * 因此不开可视化的运行与接观测层之前的**耗时与轨迹逐字节相同**。
+   *
+   * 调用方契约：
+   * - 只能在 `trackRgbd()` / `trackNext()` 之外调用（与帧处理同一线程，不重入）；
+   * - 观察者必须在 `System` 析构前卸下或先于 `System` 销毁；
+   * - 回调在 SLAM 线程里同步执行，**不得阻塞**，也不得回调 `System`。
+   *
+   * @param observer 观察者；不持有所有权。
+   */
+  void setObserver(SystemObserver* observer);
+
+  /// 当前观察者；未安装时为空指针。
+  [[nodiscard]] SystemObserver* observer() const;
 
   /**
    * @brief 写出轨迹并释放资源。幂等。

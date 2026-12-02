@@ -224,6 +224,7 @@ add_library(sfc_system
   src/system/module_configs.cpp
   src/system/system.cpp
   src/system/system_frame.cpp
+  src/system/system_observation.cpp
   src/system/stage_timings.cpp
   src/system/frontend_residuals.cpp
   src/system/frontend_residuals_log.cpp
@@ -342,6 +343,7 @@ sfc_add_test(system
   test/test_system_frontend_residuals.cpp
   test/test_system_map_connectivity.cpp
   test/test_system_trajectory_correction.cpp
+  test/test_system_observation.cpp
 )
 
 # mapping：三角化几何（test_triangulation*）与局部建图编排（test_local_mapper*）职责不同。

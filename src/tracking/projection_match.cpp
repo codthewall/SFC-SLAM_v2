@@ -109,12 +109,16 @@ bool passesRatioTest(const RadiusMatch& match, double ratioTest) {
          ratioTest * static_cast<double>(match.secondDistance);
 }
 
-std::size_t countInliers(const std::vector<TrackedCorrespondence>& correspondences,
-                         const camera::Camera& camera, const utils::Mat4& pose,
-                         double thresholdPixels) {
+std::size_t countInliersWithMask(const std::vector<TrackedCorrespondence>& correspondences,
+                                 const camera::Camera& camera, const utils::Mat4& pose,
+                                 double thresholdPixels, std::vector<std::uint8_t>* mask) {
   const double squaredThreshold = thresholdPixels * thresholdPixels;
+  if (mask != nullptr) {
+    mask->assign(correspondences.size(), 0);
+  }
   std::size_t inliers = 0;
-  for (const TrackedCorrespondence& correspondence : correspondences) {
+  for (std::size_t index = 0; index < correspondences.size(); ++index) {
+    const TrackedCorrespondence& correspondence = correspondences[index];
     const std::optional<Eigen::Vector2d> projected =
         projectWorldPoint(camera, pose, correspondence.pointWorld);
     if (!projected.has_value()) {
@@ -122,9 +126,19 @@ std::size_t countInliers(const std::vector<TrackedCorrespondence>& correspondenc
     }
     if ((*projected - correspondence.pixel).squaredNorm() <= squaredThreshold) {
       ++inliers;
+      if (mask != nullptr) {
+        (*mask)[index] = 1;
+      }
     }
   }
   return inliers;
+}
+
+std::size_t countInliers(const std::vector<TrackedCorrespondence>& correspondences,
+                         const camera::Camera& camera, const utils::Mat4& pose,
+                         double thresholdPixels) {
+  // 单一实现：不带 mask 的调用就是本函数的 nullptr 特化，两者不可能给出不同计数。
+  return countInliersWithMask(correspondences, camera, pose, thresholdPixels, nullptr);
 }
 
 }  // namespace sfc_slam::tracking::detail
