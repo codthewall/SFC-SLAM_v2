@@ -1,0 +1,178 @@
+# SFC-SLAM_v2 · RGB-D 相机与系统配置
+# 针对本机已有的 TUM RGB-D 序列 freiburg1_desk2 定制。
+#
+# 与 tum_rgbd.yaml 的差别只有三处，都来自数据集自带的 intrinsics.txt：
+#   1. 内参换成 525.0 / 319.5 / 239.5（freiburg1 各序列的标定并不相同，
+#      用 xyz 那套 517.3 会把误差直接摊到每个像素上）；
+#   2. 畸变系数全零（该序列的标定文件给出 k1=k2=k3=p1=p2=0）；
+#   3. datasetPath 指向本机实际位置。
+#
+# 局部建图的门槛也调过：desk2 是手持相机贴桌面的慢速序列，相邻帧位移小，
+# 关键帧间隔沿用 20 会让部分区间只有 2 个关键帧，视差不足、三角化建不出点。
+
+%YAML:1.0
+
+# ---------------------------------------------------------------------------
+# 相机模型
+# ---------------------------------------------------------------------------
+Camera:
+  type: PinholeRGBD
+
+  fx: 525.0
+  fy: 525.0
+  cx: 319.5
+  cy: 239.5
+
+  k1: 0.0
+  k2: 0.0
+  p1: 0.0
+  p2: 0.0
+  k3: 0.0
+
+  depthScale: 5000.0
+  depthMin: 0.1
+  depthMax: 10.0
+
+  width: 640
+  height: 480
+
+  fps: 30.0
+
+# ---------------------------------------------------------------------------
+# 特征提取
+# ---------------------------------------------------------------------------
+ORBExtractor:
+  nFeatures: 1000
+  nLevels: 8
+  scaleFactor: 1.2
+  iniThFAST: 20
+  minThFAST: 7
+  # 降级阈值：上一帧特征数塌到目标值一半以下时，本帧改用它重提（可选字段，缺省 12）。
+  # desk2 第 149–167 帧纹理塌方（1000 → 147）就靠它兜底。
+  relaxedFAST: 12
+  gridCellSize: 32
+
+# ---------------------------------------------------------------------------
+# 特征匹配
+# ---------------------------------------------------------------------------
+FeatureMatcher:
+  nnRatio: 0.7
+  maxHammingDistance: 64
+  ransacThreshold: 3.0
+  ransacMaxIterations: 1000
+  ransacConfidence: 0.99
+
+# ---------------------------------------------------------------------------
+# 跟踪
+# ---------------------------------------------------------------------------
+Tracking:
+  motionModelWindow: 2
+
+  pnpReprojectionError: 4.0
+  pnpIterations: 200
+  pnpConfidence: 0.99
+
+  # 手持慢速序列特征丰富，30 个内点门槛在首版偏严（会频繁判丢失），
+  # 这里放到 20：低于它说明确实没对上，而不是阈值卡得太死。
+  minInliers: 20
+
+  # 投影匹配的搜索半径（像素）：恒速模型预测准时 20 足够；给太大，近邻搜索会
+  # 跨过重复纹理选到别的特征，给太小，快速运动时直接匹配不到。
+  matchSearchRadius: 20.0
+  # Lowe 比值检验：最近邻距离必须优于次近邻的这个比例，才认下这条对应。
+  # 桌面场景重复纹理多（键盘按键、桌沿、纸面文字），这类错配的重投影误差往往
+  # 仍在 4 像素以内，PnP 的 RANSAC 筛不掉，会以「内点」身份把位姿拉偏。
+  # 0 表示关闭（退回「只取最近邻」）。
+  matchRatioTest: 0.90  # 0.75 在 desk2 第 167 帧附近会因特征塌方丢掉整段跟踪，0.9 是能跑满 633 帧的边界
+
+  minFramesBetweenKeyFrames: 10
+  # 强制插入间隔：跟踪再健康也要隔这么久插一个关键帧。
+  maxFramesBetweenKeyFrames: 20
+  # 跟踪变弱判据：跟踪到的点数低于参考帧可见点的 90% 即认为需要新参考帧。
+  # 方向是「变弱才插」，不是「健康才插」。
+  keyFrameMaxTrackedRatio: 0.9
+  keyFrameMinInlierRatio: 0.25
+  # 紧急插帧：跟踪点掉到参考帧的 25% 以下就不再等最小间隔，也不看内点比例
+  # （崩塌时比例天然很低，拿比例当闸门等于在最需要插帧时否决插帧）。
+  keyFrameEmergencyTrackedRatio: 0.25
+  # 内点绝对数量下限，位姿可信与否看个数而不是比例。
+  keyFrameMinInlierCount: 20
+  # 视差闸门（可选，缺省 2.0）：中位视差小于这个角度就不插帧，
+  # 因为插进去也三角化不出新点，只会把地图灌成一片重复观测。
+  # 0 表示关闭闸门；紧急插帧与「达到最大间隔」不受它约束。
+  keyFrameMinParallaxDeg: 2.0
+  # 局部地图候选规模（可选，缺省 10）：跟踪时把参考帧之外多少个共视邻居的点
+  # 一起投影。0 表示只用参考帧自己的点（实测 desk2 上 0/10/40 对 ATE 无差异）。
+  localMapKeyFrames: 10
+  # 常速软先验（可选，缺省 true）：motion-only BA 里给「预测位姿」加一条 σ 很松的
+  # 位姿先验，只压逐帧抖动、不改变收敛点。实测 desk2 静止帧的估计步长有 12 mm
+  # （真值 2 mm），把它拴住才能让慢速运动不被淹没。σ 越大越松，0 会按非法配置拒绝。
+  motionPriorEnabled: false
+  # 平移 σ：0.03 m 差不多是「一帧内真实速度不会突变」的量级。
+  motionPriorTranslationSigmaMeters: 0.03
+  # 旋转 σ：1.0 度。太小会让缓慢转动被拖住，太大压不住角抖。
+  motionPriorRotationSigmaDeg: 1.0
+
+# ---------------------------------------------------------------------------
+# 局部建图
+# ---------------------------------------------------------------------------
+LocalMapping:
+  minParallaxDeg: 1.0
+  maxReprojectionError: 4.0
+  # RGB-D：地图点的位置由实测深度钉住，只被一个关键帧观测也是合法的。
+  # 只有观测数归零（唯一观测它的关键帧被剔除）才算劣质点。
+  minObservations: 1
+  redundantKeyFrameRatio: 0.9
+  # 新关键帧的未建点特征若有实测深度，直接用深度反投影建点（见 LocalMapperConfig::useMeasuredDepth）。
+  useMeasuredDepth: true
+  # 局部 BA 挪到后台线程：前端快 30%，最大误差更小，但写回比求解晚一两帧。
+  # 要逐帧严格同步（对拍、复现问题）时设为 false。
+  asyncLocalBa: false
+
+# ---------------------------------------------------------------------------
+# 优化后端
+# ---------------------------------------------------------------------------
+Optimization:
+  maxIterations: 20
+  convergenceThreshold: 0.001
+  lambdaInitial: 0.00001
+  depthSigmaMeters: 0.005
+  depthHuberMeters: 0.05
+  verbose: false
+
+# ---------------------------------------------------------------------------
+# 输入数据源
+# ---------------------------------------------------------------------------
+DataSource:
+  type: TUM_RGBD
+  datasetPath: "E:/forwork/FishBot/rgbd_dataset_freiburg1_desk2/rgbd_dataset_freiburg1_desk2"
+  associationsFile: ""
+  throttle: false
+
+# ---------------------------------------------------------------------------
+# 输出
+# ---------------------------------------------------------------------------
+Output:
+  trajectoryPath: "results/probe_nosmooth_traj.txt"
+  logPath: "results/logs"
+  logLevel: info
+  # 落盘前的轨迹级常速 RTS 平滑（可选，缺省 true）：只压逐帧位置抖动、不改旋转。
+  # 实测 desk2：逐帧增量误差 12.8→6.2 mm，ATE 62.5→61.3 mm。
+  smoothTrajectory: false
+  # 位置观测 σ（米）与速度过程噪声 σ（米/帧）。前者越大越平滑、越像低通。
+  smoothPositionSigmaMeters: 0.02
+  smoothVelocitySigmaMeters: 0.008
+
+# 闭环（可选整段）。默认关闭：一次误闭环会把整张地图拧歪，而漏检只是继续漂移。
+# 打开前先确认 Tracking.keyFrameMinParallaxDeg 已让关键帧数落在一个合理区间。
+LoopClosure:
+  enabled: false
+  candidateRadiusMeters: 0.8    # 「回到同一处」的判定半径
+  minKeyFrameGap: 15            # 太近的帧本来就该由局部建图接上
+  minCorrespondences: 60        # 进 PnP 前的对应下限
+  minInliers: 40                # 通过校验的内点下限
+  minInlierRatio: 0.5           # 通过校验的内点比例下限
+  ratioTest: 0.8                # Lowe 比值检验
+  maxHammingDistance: 64
+  minDriftMeters: 0.03          # 漂移小于 3 cm 的回路不值得动整张图
+  maxDriftMeters: 0.8           # 超过即判为误匹配

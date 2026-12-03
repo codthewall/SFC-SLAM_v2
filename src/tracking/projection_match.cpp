@@ -16,6 +16,19 @@
 
 namespace sfc_slam::tracking::detail {
 
+namespace {
+
+/**
+ * 网格查询的复用缓冲：把命中下标追加到这里，避免每条候选都分配一次。
+ *
+ * 用 `thread_local` 是因为 `Tracker::track` 明确声明为可并发调用（无内部可变
+ * 状态），共享一个缓冲会在多线程下互相踩。缓冲只在一次查询内有效：每次查询
+ * 先 `clear()`，长度没有跨查询含义。
+ */
+thread_local std::vector<std::uint32_t> scratchIndices;
+
+}  // namespace
+
 std::optional<Eigen::Vector2d> projectWorldPoint(const camera::Camera& camera,
                                                  const utils::Mat4& pose,
                                                  const Eigen::Vector3d& pointWorld) {
@@ -43,28 +56,47 @@ std::optional<RadiusMatch> findRadiusMatch(const MatchContext& context,
     return std::nullopt;
   }
 
+  const std::vector<features::KeyPoint>& keyPoints = context.features->keyPoints;
   int bestDistance = std::numeric_limits<int>::max();
   int secondDistance = std::numeric_limits<int>::max();
   std::size_t bestIndex = 0;
-  for (std::size_t index = 0; index < context.features->keyPoints.size(); ++index) {
-    const features::KeyPoint& keyPoint = context.features->keyPoints[index];
+  // 单条候选的裁决。抽成 lambda 是为了让「网格查询」与「线性扫描」两条路径
+  // 共用同一段比较逻辑——两条路径分别判一次，迟早会有一边被改漏。
+  const auto consider = [&](std::size_t index) {
+    const features::KeyPoint& keyPoint = keyPoints[index];
     // 层门先判：它比距离更便宜，也避免在粗匹配半径里把低层特征一并算进来。
     if (keyPoint.level < context.minLevel) {
-      continue;
+      return;
     }
     const Eigen::Vector2d delta = keyPoint.pixel - projected;
     const double squared = delta.squaredNorm();
     if (!(squared <= context.radiusSquared)) {
-      continue;
+      return;
     }
     const int distance = descriptorDistance(
         referenceDescriptor, context.features->descriptors.row(static_cast<int>(index)));
-    if (distance < bestDistance) {
+    // (距离, 下标) 字典序。等距时取下标更小的那个，与线性扫描（按下标升序）
+    // 在等距候选上的既有选择完全一致，因此网格路径不会改变任何一帧的对应。
+    if (distance < bestDistance || (distance == bestDistance && index < bestIndex)) {
       secondDistance = bestDistance;
       bestDistance = distance;
       bestIndex = index;
-    } else if (distance < secondDistance) {
+      return;
+    }
+    if (distance < secondDistance) {
       secondDistance = distance;
+    }
+  };
+
+  if (context.grid != nullptr && !context.grid->empty()) {
+    scratchIndices.clear();
+    context.grid->collect(projected, std::sqrt(context.radiusSquared), scratchIndices);
+    for (const std::uint32_t index : scratchIndices) {
+      consider(index);
+    }
+  } else {
+    for (std::size_t index = 0; index < keyPoints.size(); ++index) {
+      consider(index);
     }
   }
 

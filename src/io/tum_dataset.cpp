@@ -2,7 +2,6 @@
 
 #include <opencv2/imgcodecs.hpp>
 
-#include <limits>
 #include <utility>
 
 namespace sfc_slam::io {
@@ -138,9 +137,9 @@ std::variant<std::unique_ptr<TumDataset>, FrameSourceErrors> TumDataset::open(
       new TumDataset(config, std::get<std::vector<FramePair>>(std::move(resolved))));
 }
 
-double TumDataset::timestampAt(std::size_t index) const {
+std::optional<double> TumDataset::timestampAt(std::size_t index) const {
   if (index >= mPairs.size()) {
-    return std::numeric_limits<double>::quiet_NaN();
+    return std::nullopt;
   }
   return mPairs[index].first.timestamp;
 }
@@ -149,7 +148,15 @@ std::optional<Frame> TumDataset::frameAt(std::size_t index) const {
   if (index >= mPairs.size()) {
     return std::nullopt;
   }
-  return loadTumFrame(mConfig, mPairs[index]);
+  std::optional<Frame> frame = loadTumFrame(mConfig, mPairs[index]);
+  if (!frame.has_value()) {
+    mSkippedFrames.fetch_add(1, std::memory_order_relaxed);
+  }
+  return frame;
+}
+
+std::size_t TumDataset::skippedFrames() const {
+  return mSkippedFrames.load(std::memory_order_relaxed);
 }
 
 std::string TumDataset::name() const { return "TumDataset(" + mConfig.datasetPath + ")"; }

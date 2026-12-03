@@ -51,3 +51,6 @@ Desktop.ini
 
 # g2o 运行期 dump（solve 时写出的稀疏矩阵），不是源码
 /debug.txt
+
+# Qt Creator 本地会话状态
+.qtcreator/

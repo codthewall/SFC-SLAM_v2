@@ -38,6 +38,14 @@ struct MatchingResult {
   std::size_t skippedFewObservations = 0;
   /// 因深度超过 `maxMatchingDepthMeters` 被挡掉的候选（门槛为 0 时恒为 0）。
   std::size_t skippedFarPoints = 0;
+  /**
+   * 局部地图收集（`collectCandidateMapPoints`）的耗时，毫秒。
+   *
+   * 诊断量：只给 `TrackBreakdown` 归因用，不参与任何判据。命中率统计与耗时统计
+   * 分开记，是因为「候选变少」既可能来自地图真的变小，也可能来自去重变严格，
+   * 用耗时去推原因一定会推错。
+   */
+  double timingMapMillis = 0.0;
 };
 
 /**

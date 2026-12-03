@@ -6,6 +6,7 @@
 #include "tracking/matching.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,11 +34,13 @@ struct Proposal {
 
 /// 拼一份匹配上下文（细匹配用；粗匹配在此基础上放大半径、加层门）。
 [[nodiscard]] MatchContext makeMatchContext(const TrackerConfig& config,
-                                            const features::Features& features) {
+                                            const features::Features& features,
+                                            const KeypointGrid* grid) {
   MatchContext context;
   context.features = &features;
   context.radiusSquared = config.searchRadiusPixels * config.searchRadiusPixels;
   context.maxDistance = config.maxHammingDistance;
+  context.grid = grid;
   return context;
 }
 
@@ -216,12 +219,20 @@ MatchingResult collectCorrespondences(const TrackerConfig& config, const TrackIn
                                       const map::KeyFrame& reference, const camera::Camera& camera,
                                       const utils::Mat4& initialPose) {
   MatchingResult result;
+  // 局部地图收集单独计时：它和「投影 + 邻域匹配」是两种完全不同的开销（前者是
+  // 哈希去重与内存遍历，后者是逐候选的几何与描述子比较），不分开就不知道该优化谁。
+  const auto clockMapStart = std::chrono::steady_clock::now();
   const std::vector<CandidateMapPoint> candidates = collectCandidateMapPoints(
       LocalMapRequest{&reference, input.map, input.localMapKeyFrames});
+  result.timingMapMillis = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - clockMapStart)
+                               .count();
   result.candidateCount = candidates.size();
   result.correspondences.reserve(candidates.size());
 
-  const MatchContext context = makeMatchContext(config, input.features);
+  // 网格一帧建一次：1000 个关键点分进 32×24 格，查询从「扫 1000 个」降到「扫几格」。
+  const KeypointGrid grid(input.features.keyPoints, config.searchRadiusPixels);
+  const MatchContext context = makeMatchContext(config, input.features, &grid);
   const PyramidMatchContext pyramid = makePyramidContext(config, context);
 
   std::vector<Proposal> proposals;

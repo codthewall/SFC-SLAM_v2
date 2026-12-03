@@ -148,6 +148,9 @@ DataSource:
   datasetPath: "E:/forwork/FishBot/rgbd_dataset_freiburg1_desk2/rgbd_dataset_freiburg1_desk2"
   associationsFile: ""
   throttle: false
+  # 预读队列（帧）：解码挪到后台线程，只改「解码发生在哪里」，不改帧的取值/顺序/时间戳。
+  # 0 关闭；实测见 analysis/2026-12-03-p6-throughput.md。
+  prefetchFrames: 8
 
 # ---------------------------------------------------------------------------
 # 输出

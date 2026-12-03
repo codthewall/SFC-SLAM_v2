@@ -10,9 +10,11 @@
 #include "mapping/loop_detector.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -45,8 +47,25 @@ struct Correspondence {
 };
 
 /// 256 位向量的 Hamming 距离（ORB 描述子是 32 字节）。
-int hammingDistance(const cv::Mat& left, const cv::Mat& right) {
-  return static_cast<int>(cv::norm(left, right, cv::NORM_HAMMING));
+///
+/// 直接按 64 位字 `popcount`，不走 `cv::norm`：后者每次调用都要构造 Mat 头并按
+/// 元素类型分派，实测在「1000 × 1000 描述子」的闭环检索里每对约 70 ns，把
+/// ratioMatches 推到了单候选 ~70 ms。这里只做纯整数异或 + 位计数，结果与
+/// `cv::norm(NORM_HAMMING)` 位对位相同（8U 的 Hamming 范数就是异或后的位数）。
+int hammingDistance(const unsigned char* left, const unsigned char* right, int byteCount) {
+  int distance = 0;
+  int index = 0;
+  for (; index + 8 <= byteCount; index += 8) {
+    std::uint64_t leftWord = 0;
+    std::uint64_t rightWord = 0;
+    std::memcpy(&leftWord, left + index, sizeof(leftWord));
+    std::memcpy(&rightWord, right + index, sizeof(rightWord));
+    distance += static_cast<int>(std::popcount(leftWord ^ rightWord));
+  }
+  for (; index < byteCount; ++index) {
+    distance += static_cast<int>(std::popcount(static_cast<unsigned int>(left[index] ^ right[index])));
+  }
+  return distance;
 }
 
 /**
@@ -66,13 +85,15 @@ std::vector<Match> ratioMatches(const cv::Mat& candidateDescriptors,
       candidateDescriptors.cols != currentDescriptors.cols) {
     return matches;
   }
+  const int byteCount = currentDescriptors.cols;
   for (int candidateRow = 0; candidateRow < candidateDescriptors.rows; ++candidateRow) {
-    const cv::Mat probe = candidateDescriptors.row(candidateRow);
+    const unsigned char* probe = candidateDescriptors.ptr<unsigned char>(candidateRow);
     int best = maxHammingDistance + 1;
     int second = maxHammingDistance + 1;
     int bestIndex = -1;
     for (int currentRow = 0; currentRow < currentDescriptors.rows; ++currentRow) {
-      const int distance = hammingDistance(probe, currentDescriptors.row(currentRow));
+      const int distance =
+          hammingDistance(probe, currentDescriptors.ptr<unsigned char>(currentRow), byteCount);
       if (distance < best) {
         second = best;
         best = distance;

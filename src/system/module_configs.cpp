@@ -249,6 +249,14 @@ void fillGlobalBaConfigs(ModuleConfigs& configs, const io::Settings& settings) {
   if (kGlobalBaHuberPixels > 0.0 && focal > 0.0) {
     configs.globalBa.solver.huberDelta = kGlobalBaHuberPixels / focal;
   }
+  // P3' 阶段 1：形变场只在全局 BA 里解（那里地图点是公共未知量，场才可辨识）。
+  // 归一化用「主点两倍」近似图像尺寸（内参里没有宽高；TUM 为 640x480，
+  // 2·cx = 650.2 的误差只让归一化坐标差 1.6%，对 6 项多项式是常数级的重标定）。
+  configs.globalBa.solver.depthFieldEnabled = settings.optimization.depthFieldEnabled;
+  configs.globalBa.solver.depthFieldImageWidth =
+      settings.camera.intrinsics.fx > 0.0 ? 2.0 * settings.camera.intrinsics.cx : 640.0;
+  configs.globalBa.solver.depthFieldImageHeight =
+      settings.camera.intrinsics.fy > 0.0 ? 2.0 * settings.camera.intrinsics.cy : 480.0;
 }
 
 }  // namespace
@@ -262,6 +270,7 @@ ModuleConfigs makeModuleConfigs(const io::Settings& settings) {
   fillGlobalBaConfigs(configs, settings);
   configs.asyncLocalBaEnabled = settings.localMapping.asyncLocalBa;
   configs.source = makeSourceConfig(settings);
+  configs.prefetchFrames = settings.dataSource.prefetchFrames;
   return configs;
 }
 

@@ -99,6 +99,8 @@ struct ModuleConfigs {
   bool asyncLocalBaEnabled = true;
   /// 数据源参数。
   io::TumRgbdSourceConfig source;
+  /// 预读队列长度（帧），0 表示关闭。见 `io::PrefetchFrameSource`。
+  int prefetchFrames = 0;
 };
 
 /// 按配置投影出全部模块参数。

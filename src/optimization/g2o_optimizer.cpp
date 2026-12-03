@@ -27,11 +27,13 @@
 #include <g2o/core/robust_kernel_impl.h>
 #include <g2o/core/sparse_optimizer.h>
 #include <g2o/solvers/eigen/linear_solver_eigen.h>
+#include <spdlog/spdlog.h>
 #include <g2o/types/sba/vertex_se3_expmap.h>
 #include <g2o/types/slam3d/se3quat.h>
 #include <g2o/types/slam3d/vertex_pointxyz.h>
 
 #include "optimization/depth_edge.h"
+#include "optimization/depth_field.h"
 #include "optimization/depth_xyz_edge.h"
 #include "optimization/pose_prior_edge.h"
 #include "optimization/reprojection_edge.h"
@@ -383,6 +385,18 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
     pointVertices.push_back(vertex);
   }
 
+  // P3' 阶段 1：深度形变场作为公共未知量（默认关闭，见 OptimizerConfig::depthFieldEnabled）。
+  // 初值恒等，与所有地图点、位姿一起解；同一幅图的成百上千条深度观测共享这 6 个系数，
+  // 因此在这条路径上它才是可辨识的（离线多视比方程里场会被精确抵消）。
+  DepthFieldVertex* fieldVertex = nullptr;
+  if (mConfig.depthFieldEnabled) {
+    auto* vertex = new DepthFieldVertex();
+    vertex->setId(pointIdOffset + static_cast<int>(points.size()));
+    vertex->setEstimate(DepthFieldModel::identityCoefficients());
+    optimizer.addVertex(vertex);
+    fieldVertex = vertex;
+  }
+
   // 重力/平面先验：每帧一条 2 自由度一元边（世界系法向应与重力方向一致）。
   // 重投影残差对整图相似变换不敏感，倾斜漂移只能靠这条绝对参考压住。
   if (gravity != nullptr && !gravity->observations.empty()) {
@@ -450,6 +464,26 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
       if (!isInFront(frames[observation.frameIndex].pose, points[observation.pointIndex].position)) {
         continue;
       }
+      if (fieldVertex != nullptr) {
+        // P3' 阶段 1：场的版本，误差为 z_pred - s(u,v)·d_meas。
+        auto* fieldEdge = new DepthFieldXyzEdge();
+        fieldEdge->setOutlierThreshold(mConfig.depthOutlierMeters);
+        fieldEdge->setVertex(0, pointVertices[observation.pointIndex]);
+        fieldEdge->setVertex(1, frameVertices[observation.frameIndex]);
+        fieldEdge->setVertex(2, fieldVertex);
+        fieldEdge->setNormalizedPixel(DepthFieldModel::normalizePixel(
+            observation.pixel, mConfig.depthFieldImageWidth, mConfig.depthFieldImageHeight));
+        fieldEdge->setMeasurement(observation.measuredDepthMeters);
+        fieldEdge->setInformation(
+            depthInformationFor(mConfig, observation.measuredDepthMeters));
+        if (mConfig.depthHuberDeltaMeters > 0.0) {
+          auto* kernel = new g2o::RobustKernelHuber();
+          kernel->setDelta(mConfig.depthHuberDeltaMeters);
+          fieldEdge->setRobustKernel(kernel);
+        }
+        optimizer.addEdge(fieldEdge);
+        continue;
+      }
       auto* depthEdge = new DepthXyzEdge();
       depthEdge->setOutlierThreshold(mConfig.depthOutlierMeters);
       depthEdge->setVertex(0, pointVertices[observation.pointIndex]);
@@ -488,6 +522,17 @@ BaOutcome G2oOptimizer::localBundleAdjustment(
   result.points.reserve(points.size());
   for (const g2o::VertexPointXYZ* vertex : pointVertices) {
     result.points.push_back(vertex->estimate());
+  }
+
+  if (fieldVertex != nullptr) {
+    // 只报数，不改行为：系数、图像内 s 的极差、以及平均尺度（相对 1）。
+    const DepthFieldCoefficients coefficients = fieldVertex->estimate();
+    const double range = DepthFieldModel::rangeOverImage(coefficients, 9);
+    spdlog::info(
+        "深度形变场（P3' 阶段 1）: c1..c5 = {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}；"
+        "图像内 s 极差 {:.3f}%（相对 1），s(中心) = {:.6f}",
+        coefficients[0], coefficients[1], coefficients[2], coefficients[3], coefficients[4],
+        100.0 * range, DepthFieldModel::scaleAt(coefficients, 0.0, 0.0));
   }
 
   return result;

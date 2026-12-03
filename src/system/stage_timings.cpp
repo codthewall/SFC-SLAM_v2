@@ -62,6 +62,31 @@ void StageTimings::logSummary() const {
     spdlog::info("System:   {:>12} {:>9.1f} s  占比 {:>5.1f}%  每帧均摊 {:>7.3f} ms", row.name,
                  row.millis / kMillisecondsPerSecond, share, perFrame);
   }
+  logTrackBreakdown();
+}
+
+void StageTimings::logTrackBreakdown() const {
+  // track 是唯一一个「知道自己内部还有哪几段」的大项：25 ms 里到底是匹配贵、
+  // 求解贵还是精化贵，决定了该改索引、该降 RANSAC 迭代数，还是该砍观测。
+  // 分母用 track 自身而不是全部耗时——这三段是它的细分，不是并列的第四段。
+  if (!(trackMillis > 0.0)) {
+    return;
+  }
+  const std::array<StageRow, 4> rows{{
+      {"track.map", trackMapMillis},
+      {"track.match", trackMatchMillis},
+      {"track.solve", trackSolveMillis},
+      {"track.refine", trackRefineMillis},
+  }};
+  spdlog::info("System:   -- track 细分（合计占 track 的 {:.1f}%）",
+               (trackMapMillis + trackMatchMillis + trackSolveMillis + trackRefineMillis) /
+                   trackMillis * kPercentScale);
+  for (const StageRow& row : rows) {
+    const double share = row.millis / trackMillis * kPercentScale;
+    const double perFrame = frames > 0 ? row.millis / static_cast<double>(frames) : 0.0;
+    spdlog::info("System:   {:>12} {:>9.1f} s  占比 track {:>5.1f}%  每帧均摊 {:>7.3f} ms",
+                 row.name, row.millis / kMillisecondsPerSecond, share, perFrame);
+  }
 }
 
 ScopedStageTimer::ScopedStageTimer(double& target)

@@ -27,6 +27,34 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "msvc-viewer",
+      "displayName": "MSVC x64 Release + Viewer (Qt 6.12.1)",
+      "description": "Viewer build. Shares build/msvc-release with the msvc-release preset so the library objects are reused.",
+      "inherits": "msvc-release",
+      "cacheVariables": {
+        "SFC_BUILD_VIEWER": "ON",
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.12.1/msvc2022_64"
+      }
+    },
+    {
+      "name": "vs-viewer",
+      "displayName": "MSVC 2022 x64 + Visual Studio generator + Viewer",
+      "description": "Same viewer build, but with the Visual Studio generator so it can be configured from a plain Qt Creator launched from Explorer. Ninja needs cl.exe in PATH, which only exists inside a Developer Command Prompt; MSBuild finds the toolset through the registry instead.",
+      "generator": "Visual Studio 17 2022",
+      "binaryDir": "${sourceDir}/build/vs-viewer",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "SFC_BUILD_VIEWER": "ON",
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.12.1/msvc2022_64",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -37,6 +65,17 @@
     {
       "name": "msvc-release",
       "configurePreset": "msvc-release"
+    },
+    {
+      "name": "msvc-viewer",
+      "configurePreset": "msvc-viewer",
+      "targets": ["sfc_viewer", "test_viewer"]
+    },
+    {
+      "name": "vs-viewer",
+      "configurePreset": "vs-viewer",
+      "configuration": "Release",
+      "targets": ["sfc_viewer", "test_viewer"]
     }
   ],
   "testPresets": [

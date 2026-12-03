@@ -25,6 +25,7 @@
 #include "camera/camera.h"
 #include "io/frame.h"
 #include "io/frame_source.h"
+#include "io/prefetch_frame_source.h"
 #include "io/pose_oracle.h"
 #include "map/key_frame.h"
 #include "map/map.h"
@@ -80,6 +81,14 @@ bool System::Impl::ensureFrameSource() {
   }
   frameSource = std::move(std::get<std::unique_ptr<io::TumRgbdSource>>(opened));
   spdlog::info("System: 数据源 {}，共 {} 帧", frameSource->name(), frameSource->size());
+  // 预读只把解码挪到后台线程，不改变帧的取值、顺序或时间戳；如果它改变了任何一条
+  // 轨迹数字，那就是实现错误，不是调参问题。
+  if (configs.prefetchFrames > 0) {
+    frameSource = std::make_unique<io::PrefetchFrameSource>(
+        std::move(frameSource), static_cast<std::size_t>(configs.prefetchFrames));
+  } else {
+    spdlog::info("System: 预读已关闭（DataSource.prefetchFrames = 0），逐帧同步解码");
+  }
   return true;
 }
 
@@ -235,6 +244,11 @@ FrameReport System::Impl::afterTracking(const io::Frame& frame, const features::
   FrameReport report;
   report.inlierCount = result.inlierCount;
   ++framesTracked;
+  // track 的子段账：这是诊断量，只累加、不参与任何判据（R-035）。
+  timings.trackMatchMillis += result.timings.matchMillis;
+  timings.trackMapMillis += result.timings.mapMillis;
+  timings.trackSolveMillis += result.timings.solveMillis;
+  timings.trackRefineMillis += result.timings.refineMillis;
   // 重定位认回：把参考关键帧切到认回的那一帧，并丢掉旧速度。
   //
   // 两件事缺一不可。参考帧不换：下一帧还在拿「丢失前的最后一帧」做投影，视野早已

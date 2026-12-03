@@ -306,6 +306,36 @@ struct TrackInput {
 };
 
 /// 跟踪成功后的产物。
+/**
+ * @brief 单帧跟踪内部三个子段的墙钟耗时（毫秒），由跟踪器自己测。
+ *
+ * ## 为什么由跟踪器产出
+ * 上层只能测到「`Tracker::track` 整体花了多少」，量出 25 ms 之后仍然不知道该动
+ * 匹配、求解还是精化：三者的优化手段完全不同（匹配靠索引与并行，求解靠降
+ * RANSAC 迭代数，精化靠降观测数）。把计时放在这里，是因为只有这一层知道段边界。
+ *
+ * ## 口径
+ * - `matchMillis` 覆盖 `collectCorrespondences` 里除地图收集外的部分：投影、半径
+ *   匹配、比值检验、深度门、冲突丢弃。
+ * - `solveMillis` 覆盖 `solvePnpPose` 与「用最终位姿重算内点」两步。
+ * - `refineMillis` 覆盖 motion-only BA 与线精化；两条都未跑时为 0。
+ * - 三段不含 `TrackResult` 里几张大向量（`correspondences` / `inlierMask`）的
+ *   move 与上层拷贝，那部分由 `System` 的 `trackMillis` 兜住。
+ *
+ * 三个字段都是**诊断量**：它们不进任何验收判据（R-035），也不会影响位姿。
+ */
+struct TrackBreakdown {
+  double mapMillis = 0.0;     ///< 局部地图收集（`collectCandidateMapPoints`）
+  double matchMillis = 0.0;   ///< 投影匹配阶段（除地图收集外的部分）
+  double solveMillis = 0.0;   ///< PnP 求解 + 重算内点
+  double refineMillis = 0.0;  ///< motion-only BA 与线精化
+
+  /// 四段之和（不含结果的 move/拷贝开销）。
+  [[nodiscard]] double totalMillis() const noexcept {
+    return mapMillis + matchMillis + solveMillis + refineMillis;
+  }
+};
+
 struct TrackResult {
   /// 精化后的位姿，`T_world_camera`。
   utils::Mat4 pose = utils::identityTransform();
@@ -408,6 +438,13 @@ struct TrackResult {
    * 长度等于对应数。
    */
   std::vector<std::uint8_t> inlierMask;
+  /**
+   * 本帧三个子段的耗时（诊断量，不影响任何判据）。
+   *
+   * 只统计走到「产出结果」的帧：提前返回 `TrackingError` 的那几帧不填（它们的
+   * 位姿不可用，耗时也就没人会拿去调优），因此三段的均值分母是成功帧数。
+   */
+  TrackBreakdown timings;
 };
 
 using TrackOutcome = std::variant<TrackResult, TrackingError>;

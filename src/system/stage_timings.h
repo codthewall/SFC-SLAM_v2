@@ -30,6 +30,17 @@ struct StageTimings {
   double extractMillis = 0.0;      ///< ORB 提取与去畸变
   double lineMillis = 0.0;         ///< 线段提取（LSD）；通道关闭时恒为 0
   double trackMillis = 0.0;        ///< 投影 + 匹配 + PnP + motion-only BA
+  /**
+   * track 的三个子段（诊断量，**不进 `totalMillis`**）。
+   *
+   * 三者是 `trackMillis` 的细分而不是新的一段：加起来应当略小于 `trackMillis`
+   * （差额是 `TrackResult` 上几张大向量的 move/拷贝）。只统计成功返回位姿的帧，
+   * 因此它们的均值分母是成功帧数，不是 `frames`。
+   */
+  double trackMapMillis = 0.0;     ///< track 内部：局部地图收集（参考帧 + 共视邻居去重）
+  double trackMatchMillis = 0.0;   ///< track 内部：投影 + 邻域匹配 + 比值/深度门
+  double trackSolveMillis = 0.0;   ///< track 内部：PnP RANSAC + 用最终位姿重算内点
+  double trackRefineMillis = 0.0;  ///< track 内部：motion-only BA 与线精化
   double fuseMillis = 0.0;         ///< 新关键帧与局部地图的融合
   double triangulateMillis = 0.0;  ///< 深度直建 / 三角化新点
   double baMillis = 0.0;           ///< 局部 BA
@@ -42,6 +53,8 @@ struct StageTimings {
   [[nodiscard]] double totalMillis() const;
   /// 按 info 级别输出每段的总耗时、每帧均摊与占比（每帧均值按 frames 计）。
   void logSummary() const;
+  /// 输出 track 三个子段的耗时与「占 track 的比例」；`trackMillis` 为 0 时直接返回。
+  void logTrackBreakdown() const;
 };
 
 /**

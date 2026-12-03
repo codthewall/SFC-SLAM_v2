@@ -23,6 +23,7 @@
 
 #include "camera/camera.h"
 #include "features/feature_extractor.h"
+#include "tracking/keypoint_grid.h"
 #include "tracking/tracker.h"
 #include "utils/se3.h"
 
@@ -68,6 +69,14 @@ struct MatchContext {
   /// 粗匹配阶段用得上：高层（2–3 层）描述子对应更大的图像尺度，半径放宽以后
   /// 仍能在「同一块纹理」里挑，而不是把旁边另一个角点当最近邻。
   int minLevel = 0;
+  /**
+   * 当前帧关键点的网格索引（可选）。
+   *
+   * 传空时退回线性扫描（单测与早期调用点走这条）；非空时只扫投影点附近的几格。
+   * 两条路径给出的最近邻/次近邻完全一致——比较写成 (距离, 下标) 字典序，见
+   * `keypoint_grid.h` 的类注释。
+   */
+  const KeypointGrid* grid = nullptr;
 };
 
 /**

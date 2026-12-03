@@ -77,6 +77,8 @@ bool System::Impl::insertKeyFrame(const io::Frame& frame, const features::Featur
   // 逐帧误差分析要靠这条日志把「哪些轨迹行是关键帧」对上；237 行 / 2940 帧，代价可忽略。
   spdlog::info("System: 新增关键帧 {} @ {:.3f} 秒（地图共 {} 帧）", created->id(), frame.timestamp,
                map.keyFrames().size());
+  // 稠密重建只吃关键帧：这里只做两次深拷贝入队，采样与体素融合都在后台线程。
+  submitDenseKeyFrame(*created, frame);
   runLocalMapping(*created, previousReference);
   return true;
 }
@@ -98,7 +100,11 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
     if (asyncBa != nullptr) {
       // 先把上一轮算完的解写回，再装配这一轮的快照：否则快照会踩着未写回的地图，
       // 而 applyLocalBaSolution 会把它当「已过期」整份丢掉。
-      asyncBa->applyReady();
+      const mapping::LocalBaApplyReport applied = asyncBa->applyReady();
+      if (applied.accepted) {
+        // 写回改了窗口内的位姿，稠密点云必须按新位姿重放，否则点云与新视锥错位。
+        refreshDensePoses(applied.summary.window);
+      }
       const mapping::LocalBaSnapshotOutcome captured =
           mapping::captureLocalBaSnapshot(map, keyFrame, configs.localBa, &planeCache);
       if (const auto* error = std::get_if<optimization::OptimizationError>(&captured)) {
@@ -120,6 +126,8 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
       if (const auto* error = std::get_if<optimization::OptimizationError>(&adjusted)) {
         spdlog::warn("System: 关键帧 {} 的局部优化失败，保留三角化结果：{}", keyFrame.id(),
                      error->describe());
+      } else {
+        refreshDensePoses(std::get<mapping::LocalBaSummary>(adjusted).window);
       }
     }
   }
@@ -133,6 +141,10 @@ void System::Impl::runLocalMapping(map::KeyFrame& keyFrame, const map::KeyFrame*
     return;
   }
   const mapping::CullingSummary& summary = std::get<mapping::CullingSummary>(culled);
+  if (denseMap != nullptr && !summary.removedKeyFrameIds.empty()) {
+    // 被摘掉的关键帧，其贡献已经融进体素、减不掉，只能整份重算。
+    pruneDenseKeyFrames();
+  }
   runLoopClosure(keyFrame);
   spdlog::debug("System: 关键帧 {} 局部建图完成，融合 {} 观测，新增点 {}（深度直建 {}，"
                 "补挂 {} 条 / {} 点），"
@@ -218,6 +230,19 @@ void System::Impl::runLoopClosure(map::KeyFrame& keyFrame) {
   const optimization::PoseGraphResult& solved = std::get<optimization::PoseGraphResult>(outcome);
   const mapping::LoopCorrectionSummary correction =
       mapping::applyLoopCorrection(map, ids, solved.poses);
+  // 位姿图把整段地图刚性搬过一遍：稠密点云必须按新位姿重放，否则画面里点云与
+  // 当前视锥会整体错位（D5 §5.2 缺口②）。
+  {
+    std::vector<map::KeyFrame*> moved;
+    moved.reserve(ids.size());
+    for (const std::uint64_t id : ids) {
+      map::KeyFrame* frame = map.keyFrame(id);
+      if (frame != nullptr) {
+        moved.push_back(frame);
+      }
+    }
+    refreshDensePoses(moved);
+  }
   spdlog::info("System: 闭环 {} -> {} 已回写，移动 {} 关键帧 / {} 地图点，最大修正 {:.3f} m "
                "({:.2f}°)，chi2 {:.2f} -> {:.2f}",
                constraint->candidateId, constraint->currentId, correction.movedKeyFrames,
@@ -244,6 +269,7 @@ void System::Impl::refineLoopWindows(map::KeyFrame& keyFrame, std::uint64_t cand
       continue;
     }
     const mapping::LocalBaSummary& summary = std::get<mapping::LocalBaSummary>(refined);
+    refreshDensePoses(summary.window);
     spdlog::info("System: 闭环窗口 {} 局部 BA 完成，{} 帧 / {} 点 / {} 观测，chi2 {:.2f} -> {:.2f}",
                  target->id(), summary.window.size(), summary.windowPoints.size(),
                  summary.observationCount, summary.initialChi2, summary.finalChi2);

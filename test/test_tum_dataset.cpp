@@ -61,8 +61,8 @@ TEST(TumDataset, OpensAndReportsSizeAndTimestamps) {
   ASSERT_TRUE(view != nullptr);
 
   EXPECT_EQ(view->size(), std::size_t{2});
-  EXPECT_DOUBLE_EQ(view->timestampAt(0), 1.0);
-  EXPECT_DOUBLE_EQ(view->timestampAt(1), 2.0);
+  EXPECT_DOUBLE_EQ(view->timestampAt(0).value(), 1.0);
+  EXPECT_DOUBLE_EQ(view->timestampAt(1).value(), 2.0);
   EXPECT_NE(view->name().find("TumDataset"), std::string::npos);
 }
 
@@ -116,9 +116,9 @@ TEST(TumDataset, OutOfRangeIsNonThrowing) {
 
   EXPECT_FALSE(view->frameAt(view->size()).has_value());
   EXPECT_FALSE(view->frameAt(9999).has_value());
-  // 查看器要拿时间戳画刻度，越界只能给 NaN，不能抛异常。
-  EXPECT_TRUE(std::isnan(view->timestampAt(view->size())));
-  EXPECT_TRUE(std::isnan(view->timestampAt(9999)));
+  // 越界只能给空值，不能抛异常：播放条按帧号取时间戳，滚轮一滑就会越界一次。
+  EXPECT_FALSE(view->timestampAt(view->size()).has_value());
+  EXPECT_FALSE(view->timestampAt(9999).has_value());
 }
 
 TEST(TumDataset, UnreadableFrameYieldsNulloptAndSequentialSourceSkipsIt) {
@@ -129,7 +129,9 @@ TEST(TumDataset, UnreadableFrameYieldsNulloptAndSequentialSourceSkipsIt) {
   std::unique_ptr<TumDataset> view = openOrFail(dataset.config());
   ASSERT_TRUE(view != nullptr);
   EXPECT_EQ(view->size(), std::size_t{1});
+  EXPECT_EQ(view->skippedFrames(), std::size_t{0});
   EXPECT_FALSE(view->frameAt(0).has_value()) << "读不到图时必须返回 nullopt，而不是抛异常";
+  EXPECT_EQ(view->skippedFrames(), std::size_t{1}) << "坏帧要计数，viewer 靠它提示跳过了几帧";
 
   // 顺序路径必须照旧「跳过并计数」，这是 refactor 前后行为不变的证据。
   auto sequential = TumRgbdSource::open(dataset.config());

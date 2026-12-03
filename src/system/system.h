@@ -26,6 +26,9 @@
 #include "io/frame.h"
 #include "io/frame_source.h"
 #include "io/settings.h"
+#include "system/backend_stats.h"
+#include "system/stage_timings.h"
+#include "system/system_dense_map.h"
 #include "system/trajectory_sink.h"
 #include "utils/se3.h"
 
@@ -201,6 +204,56 @@ class System {
 
   /// 已记录的轨迹（每次跟踪成功追加一行）。
   [[nodiscard]] const std::vector<TrajectoryEntry>& trajectory() const;
+
+  /**
+   * @brief 分段耗时累计（按值返回，线程安全）。
+   *
+   * 语义是**整段运行的累加量**，不是单帧：`io` / `extract` / `track` 每帧累加，
+   * `fuse` / `triangulate` / `ba` / `cull` / `loop` 只在插帧或闭环时累加。
+   * 因此直接比大小没有意义，要么除以 `frames`、要么看占总时长的比例。
+   *
+   * 调用时机：任意时刻都能读（返回的是拷贝），但只有 `shutdown()` 之后才是
+   * 全量。可视化面板每几百毫秒拉一次即可，不必每帧。
+   */
+  [[nodiscard]] StageTimings stageTimings() const;
+
+  /**
+   * @brief 后台优化线程此刻是否在算（VIEWER-DATA-REQUEST D3）。
+   *
+   * 供 UI 画「后台忙」指示灯：它不是精度指标，只是让用户知道「这一帧的位姿
+   * 之后还可能被 BA 修正」。后台局部 BA 关闭时恒为 false。
+   */
+  [[nodiscard]] bool backendBusy() const;
+
+  /**
+   * @brief 后台优化线程的累计统计（VIEWER-DATA-REQUEST D3）。
+   *
+   * 与 `backendBusy()` 合并取一次，保证 `busy` 与计数是同一时刻的一致视图。
+   * 后台局部 BA 关闭时返回全 0 结构。
+   */
+  [[nodiscard]] BackendStats backendStats() const;
+
+  /**
+   * @brief 配置并启动稠密重建（VIEWER-DATA-REQUEST D5）。
+   *
+   * 稠密点云是 SLAM 的产出而不是渲染的一部分：它需要「关键帧位姿 + 深度 + 内外参 +
+   * 位姿修正事件」同时在手，只有 `System` 有。因此核心库自己起一个后台线程做体素
+   * 融合，viewer 只负责画快照。
+   *
+   * 默认关闭：不调用本方法时连服务对象都不创建，`sfc_slam_run` 跑批的开销为零。
+   * 首次调用时启动线程；之后重复调用只换参数（`voxelSizeMeters` 变了会整份重算）。
+   *
+   * @param config 重建参数。`voxelSizeMeters <= 0` 时打错误日志并忽略本次配置。
+   */
+  void setDenseMapConfig(const DenseMapConfig& config);
+
+  /**
+   * @brief 当前稠密重建快照；未开启或尚未发布时为空指针。
+   *
+   * O(1)：只取一次 `shared_ptr`，不复制顶点。返回的指针指向不可变对象，调用方可以
+   * 在任意线程长期持有（例如渲染线程缓存上一帧的 `revision` 做增量判断）。
+   */
+  [[nodiscard]] std::shared_ptr<const DenseMapSnapshot> denseMap() const;
 
  private:
   /// 全部可变状态的实现细节，定义在 .cpp 里（避免头文件暴露十个模块）。

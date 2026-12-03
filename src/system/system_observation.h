@@ -131,6 +131,9 @@ struct FrameObservation {
   std::uint64_t mapRevision = 0;
   /// 本帧是否来自重定位（而非帧间跟踪）。
   bool relocalizing = false;
+  /// 本帧深度图（CV_32F、米）。与 `poseWorldToCamera` 一起才能把场景反投影出来；
+  /// 不用时为空。cv::Mat 是引用计数副本，这里复制一次不搬数据。
+  cv::Mat depthMeters;
 };
 
 /**
@@ -211,6 +214,8 @@ struct ObservationInput {
   const map::Map* map = nullptr;
   /// 本帧位姿；失败帧为空。
   std::optional<utils::Mat4> pose;
+  /// 本帧深度图（米）；空指针表示没有深度，稠密重建会跳过这一帧。
+  const cv::Mat* depthMeters = nullptr;
   double frameMillis = 0.0;
   bool relocalizing = false;
 };

@@ -13,6 +13,11 @@
 #                     或整段替换 Tracking 参数做 A/B）
 #   SFC_BENCH_BIN     被测可执行文件（默认 build/msvc-release/sfc_slam_run.exe）
 #   SFC_BENCH_EVAL    评测器（默认 build/msvc/sfc_evaluate.exe）
+#   SFC_BENCH_TEMPLATE 配置模板（默认 config/tum_freiburg1_desk2.yaml）
+#                     序列级开关（depthScaleCorrection、σ 随距离项、重力先验、闭环）
+#                     是逐序列的，跨序列复用同一模板等于用别人的标定去评测，
+#                     所以跑 fr2_desk 一类有自己的 config/tum_<seq>.yaml 的序列时，
+#                     必须用本变量指向它。见 R-034/R-038。
 #
 # 设计取舍：
 # - 本机只装了 freiburg1_desk2 一条序列，其余四条会「跳过并说明」，不会伪造数据。
@@ -35,7 +40,7 @@ fi
 ROOT=${SFC_DATASET_ROOT:-/e/forwork/FishBot}
 BIN=${SFC_BENCH_BIN:-./build/msvc-release/sfc_slam_run.exe}
 EVAL=${SFC_BENCH_EVAL:-./build/msvc/sfc_evaluate.exe}
-TEMPLATE=config/tum_freiburg1_desk2.yaml
+TEMPLATE=${SFC_BENCH_TEMPLATE:-config/tum_freiburg1_desk2.yaml}
 CSV="results/bench_${TAG}.csv"
 mkdir -p results/logs
 
@@ -43,6 +48,7 @@ mkdir -p results/logs
 sequence_dataset() {
   case "$1" in
     fr1_desk | fr1_desk2 | fr1_room) echo "rgbd_dataset_freiburg1_${1#fr1_}" ;;
+    fr2_desk) echo "rgbd_dataset_freiburg2_desk" ;;
     fr2_xyz) echo "rgbd_dataset_freiburg2_xyz" ;;
     fr3_office) echo "rgbd_dataset_freiburg3_office" ;;
     fr3_long_office_household) echo "rgbd_dataset_freiburg3_long_office_household" ;;

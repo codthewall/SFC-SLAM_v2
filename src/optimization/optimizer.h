@@ -114,6 +114,22 @@ struct OptimizerConfig {
    * `Optimization.depthOutlierMeters`，代码默认取「关闭」，需要收益的序列显式打开。
    */
   double depthOutlierMeters = 0.0;
+  /**
+   * @brief 是否把深度形变场（6 项多项式，见 `optimization/depth_field.h`）作为额外未知量
+   * 与位姿、地图点一起求解（P3' 阶段 1，默认关闭）。
+   *
+   * 为什么必须在优化器里而不是离线：P2 实测（2026-12-03）证明离线多视比方程对场零增益
+   * ——把深度乘上已知场、甚至乘两遍，方程输出一位不动，因为场在方程两边精确抵消。
+   * 优化器内不同：`z_pred(X, T) - s(u,v)·d_meas` 对 `s` 的导数不为零，且同一格被上千条
+   * 观测共享。
+   *
+   * 关闭时装配路径与代码完全不变（走 `DepthXyzEdge`），既有序列轨迹逐位一致（R-034）。
+   */
+  bool depthFieldEnabled = false;
+  /// 形变场归一化用的图像宽度（像素）；<= 0 时按 640 处理。
+  double depthFieldImageWidth = 640.0;
+  /// 形变场归一化用的图像高度（像素）；<= 0 时按 480 处理。
+  double depthFieldImageHeight = 480.0;
   bool verbose = false;  ///< 是否让 g2o 打印每次迭代
 };
 

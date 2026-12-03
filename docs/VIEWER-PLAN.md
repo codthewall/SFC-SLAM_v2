@@ -230,3 +230,95 @@ endif()
 3. 装完我跑一次 `cmake --preset msvc-release -DSFC_BUILD_VIEWER=ON` 验证 kit 能被找到
 
 T1–T3 可在 2 完成前先动手。
+
+---
+
+## 7. 执行进度
+
+### 已完成
+
+| 任务 | 状态 | 证据 |
+| --- | --- | --- |
+| T1 观测层 | ✅ | `src/system/system_observation.{h,cpp}` + 逐条内点 mask（`TrackResult::inlierMask`）；`test_system_observation.cpp` 11 例 |
+| T2 异步 BA 线程 | ✅ | `src/mapping/async_local_ba.h` 的线程契约（快照只读、`applyReady()` 在主线程写回）+ 全仓只有这一个 `std::thread`；结论写进 `system_observation.h` 头注释 |
+| T3 TumDataset | ✅ | `src/io/tum_dataset.{h,cpp}`；`TumRgbdSource` 收敛为薄包装；`test_tum_dataset.cpp` 6 例（含逐像素等价） |
+| T4 空壳窗口 | ✅ | `src/viewer/`（theme/QSS/panel/monitor/playback/image/map/main_window）+ `sfc_build_viewer` 选项；Release 出图见 `results/viewer_t4.png` |
+| T5 线程接通 | ✅ | `src/viewer/{slam_worker,observation_sink,snapshot_slot}.cpp` + `io::TumDataset` 随机访问；界面显示 633 帧、19 Hz、单帧 32 ms（`results/viewer_t5*.png`） |
+| T6 主图叠加 | ✅ | `src/viewer/{image_canvas,process_meter}.cpp`：内外点两趟绘制、匹配线批量 `drawLines`、Win32 CPU/内存读数；结果见 `results/viewer_t6_final.png` |
+| T7 3D 面板 | ✅ | `src/viewer/{map_snapshot.h,map_accumulator,map_canvas}.cpp`：全量快照（点云/关键帧用 `shared_ptr` 冻结发布）、正交固定视角、当前帧视锥；见 `results/viewer_t7.png`、`results/viewer_t7_kf.png` |
+| T7 续：稠密地图 | ✅ | 改吃核心库 D5 的 `System::denseMap()`（dense_cloud 已删）；`map_canvas_layers.cpp` 的 `renderDenseLayer` 按像素铺点、缓存键用 `dense->revision`；彩色点云 + 可拖动 + 灰真值线 + 误差读数见 `results/viewer_dense4.png`、`viewer_t7_color6.png` |
+| T8 播放语义 | ✅ | `src/viewer/frame_cache.{h,cpp}`（600 帧观测 + JPEG 图像）+ `main_window_playback.cpp`：点「上一帧」走缓存，SLAM 不重建；`test_viewer_frame_cache.cpp` 8 例；证据 `results/viewer_t8_prev.png` |
+| T11 日志面板 | ✅ | `src/viewer/{log_store,log_sink,log_panel}.{h,cpp}` + `main_window_log.cpp`：spdlog sink 注入、2000 行环形缓冲、等级过滤；`test_viewer_log_store.cpp` 7 例；证据 `results/viewer_t11b.png` |
+| T9′ 参数对话框（只读） | ✅ | `src/viewer/parameter_dialog.{h,cpp}`：四页签（相机内参/特征提取/跟踪与匹配/后端优化）、值来自 `FrameSnapshot::settings`（worker 侧拷一份 `System::settings()`）、全部只读可复制；证据 `results/dialog_parameters.png`（由 `test_viewer` 用 `QWidget::grab()` 导出，不依赖屏幕） |
+| T10′ 选择数据集对话框 | ✅ | `src/viewer/{dataset_registry,dataset_dialog}.{h,cpp}`：`QSettings` 登记表（`名字|路径` 一行一条）、逐行可用性探测（直接 `io::TumDataset::open`）、可用/不可用徽章、`当前` 描边徽章、选中行浅绿底 + 4px 深绿竖条、`删除`（只改登记表、不动磁盘）、`+ 添加新数据集`/`重新检查`/`确认选择`；路径用 `ElidedLabel` 中间省略；证据 `results/dialog_datasets.png` |
+| 代码整洁（R-012） | ✅ | `map_canvas.cpp` 608→311 行 + 新 `map_canvas_layers.cpp` 280 行；`main_window.cpp` 649→199 行 + 拆出 `main_window_{layout,worker,playback,log}.cpp`（178/170/79/36 行）+ 共享 `main_window_internal.h`、`observation_display.{h,cpp}`、`map_canvas_style.h` |
+
+测试：Debug 全量 `ctest` 9/9 通过；viewer 侧 `build/msvc-release/test_viewer.exe` **37 例全绿**
+（`test_viewer_main.cpp` 自己建 `QApplication`，不再用 `GTest::gtest_main`——对话框与画布没有
+`QApplication` 时构造即中止）。`SFC_VIEWER_DIALOG_SHOTS=<目录>` 会让测试顺手用 `QWidget::grab()`
+导出两张对话框截图，这样验证外观不必去抢前台窗口。
+
+### 与计划的偏离（都是实测逼出来的）
+
+1. **T1 的「633 帧逐字节比对」换成进程内 A/B 等价性测试**。原计划那条比对要跑约 35 分钟，
+   而 `sfc_slam_run` 的单次运行在本机会被外部杀掉（无崩溃记录，`RUN_EXIT=1`）。
+   改用 `test_system_observation_equivalence.cpp`：同一序列跑两遍（接/不接观察者），
+   逐帧报告、逐条轨迹位姿、关键帧/地图点总数必须相同 → 秒级、且失败时能定位到帧。
+   真正的「viewer 路径 == sfc_slam_run 路径」逐字节比对挪到 T5/T8，那里才是有意义的对比。
+2. **T3 选了「抽取共享实现」而不是「平行实现」**。`validateTumSourceConfig` /
+   `resolveTumPairs` / `loadTumFrame` 三个函数被两条读取路径共用，`TumRgbdSource` 从
+   349 行降到 265 行。理由：两处各写一份配对与深度换算，迟早出现「查看器第 42 帧」
+   与「跑批第 42 帧」不是同一张图。
+3. **T4 的 `MapCanvas` 先用 QPainter 铺底**，不是 QOpenGLWidget。交接 §8 的结论是
+   GL_POINTS/GL_LINES 足够，但点数在万级时 QPainter 也够；等 T7 接上真实点云后
+   若实测掉帧再换 GL，避免现在就把 `QGraphicsDropShadowEffect` 与 GL 的冲突引进来。
+
+### 下一步
+
+- **参数可编辑（第二交付）**：`io::Settings` 是值对象、没有 setter，所以路径是
+  校验 → 备份 YAML → **文本级定点替换**（保留注释，不能整体序列化）→ 重建 `System` → 快进到当前帧。
+  界面沿用 `parameter_dialog` 的四页签，把只读 `QLineEdit` 换成可编辑并接校验。
+- 交互补完：关键帧点击跳转、导出 PNG、`MonitorPanel` 在最小高度 800 时的竖向弹性。
+- 若还需核心库配合，只写进 `docs/VIEWER-DATA-REQUEST.md`，不改核心库（当前挂起：`FrameObservation::depthMeters` 已多余）。
+
+### 接手说明（给下一个会话）
+
+`src/viewer/` 现在按职责分成三层，改动前先看清落在哪层：
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 线程与快照 | `slam_worker.*`、`snapshot_slot.h`、`frame_cache.*`、`map_accumulator.*`、`map_snapshot.h` | worker 线程持 `System`，把观测/地图/耗时冻结成 `FrameSnapshot`；UI 线程只读 |
+| 换算与常量 | `observation_display.*`、`metric_text.*`、`theme.h`、`map_canvas_style.h`、`main_window_internal.h` | 观测→界面文字/图元、视觉常量。**颜色只准出现在 `theme.h`**（R-017） |
+| 窗口与绘制 | `main_window.cpp` + `main_window_{layout,worker,playback,log}.cpp`、`image_canvas`、`map_canvas`/`map_canvas_layers`、`monitor_panel`、`playback_bar`、`log_panel` | 布局、事件、绘制 |
+
+五条实测教训（不看会重踩）：
+1. 构建一律 `MSYS_NO_PATHCONV=1 cmd /c scripts\build-viewer.bat`；裸 `cmake --build` 在 bash 里没有 vcvars，报 `fatal error C1083: 无法打开包括文件: "cstddef"`。
+2. `ctest --preset msvc` **不含** `test_viewer`（`add_test` 在 `if(SFC_BUILD_VIEWER)` 内），viewer 测试要跑 `build/msvc-release/test_viewer.exe`。
+3. QSS 占位符替换必须按**长度倒序**：`@brand` 是 `@brandLight` 的前缀，先换会把后者写成 `#A8D8B9Light`，QSS 只静默丢掉那一行。
+4. 帧图是 `QImage::Format_BGR888`，当 `QRgb` 直接读会得到一片黑点云；取色前先 `convertToFormat(Format_RGB32)`。
+5. 用 Playwright 式的「点按钮」验证交互：`scripts/click.ps1` 点、`scripts/capture-window.ps1` 截；截全屏再按坐标裁剪会因窗口位置不同而裁偏。
+
+另两条踩在对话框上的坑：
+
+6. **长的 QLabel 会把同一行右边的徽章挤成一条缝**（实测徽章宽度只剩 12px，文字一个字都画不出来）。修法：给长文本标签 `QSizePolicy::Ignored` + 最小宽度，再让标签自己画中间省略（`dataset_dialog.cpp` 里的 `ElidedLabel`）。别指望 `QLabel` 会省略——它只会裁掉尾巴。
+7. `QListWidget::item:selected` 与 `setItemWidget` 的行控件是**两层**背景：把底色写在 `::item:selected` 上会和行控件自己的 `[selected="true"]` 叠成脏色。底色、左侧竖条、标题颜色统一交给行控件的属性选择器，`::item:selected` 一律 `background: transparent`。
+
+  现在 viewer 侧那版（`src/viewer/dense_cloud.cpp`）是「单帧深度反投影 + 25 mm 体素只留首发点」，
+  实测毛刺明显、BA 之后会与关键帧视锥错位——这不是调参问题，是数据不在 viewer 手里。
+- **T8** 三种播放语义（暂停 / 回放缓存 / 重放到位）——目前「上一帧」走的是重建重放，
+  第 300 帧要等 20 秒，这正是 T8 要修的。
+- **T11** 日志面板（`spdlog` sink → 界面）。
+- **T9/T10**（参数对话框 / 数据集对话框）已移出 v1。
+
+### T7 落地后的实测记录（2026-12-03）
+
+| 版本 | 帧率 | 结论 |
+| --- | --- | --- |
+| 稀疏地图点 + QPainter 逐点换笔色 | 6.9 Hz | 四万点逐点改笔色是最贵的写法 |
+| 按颜色分桶 + 点云层缓存 | 5.8 → 10.7 Hz | 缓存键用了每帧都变的地图版本号，等于永不命中；改用点数分档才生效 |
+| 主图像缩放缓存 | 17.9 Hz | 每帧重做 640×480→980×735 平滑缩放是隐形大头 |
+| 稠密点云（单帧反投影） | 13.3 Hz | 点云要取色 + 积分，代价可接受 |
+| **帧解码预取（一帧 lookahead）** | **23.6 Hz** | 真正的大头是 PNG 解码：和 SLAM 单帧（24.6 ms）几乎等长，串行做凭空掉一半帧率 |
+
+留档截图：`results/viewer_t7_color6.png`（稀疏彩色点云）、`results/viewer_dense4.png`（稠密场景）、
+`results/viewer_fps_prefetch.png`（预取后 23.6 Hz）。

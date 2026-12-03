@@ -170,6 +170,13 @@ struct System::Impl {
   std::optional<utils::Mat4> oracleOrigin;
   /// 分段耗时累加（P0-2 埋点），运行结束在 shutdown 里汇总输出一次。
   StageTimings timings;
+  /**
+   * @brief 稠密点云重建服务（VIEWER-DATA-REQUEST D5）；为空表示未开启。
+   *
+   * 只有 `System::setDenseMapConfig()` 被调用过才存在，因此跑批路径上连一次
+   * 判空之外的开销都没有。
+   */
+  std::unique_ptr<DenseMapService> denseMap;
 
   /**
    * @brief 逐帧观测回调（可视化前端用）；为空表示没人要，装配整段跳过。
@@ -223,6 +230,18 @@ struct System::Impl {
   /// 插入关键帧并立刻跑一次局部建图。
   bool insertKeyFrame(const io::Frame& frame, const features::Features& features,
                       const utils::Mat4& pose);
+  /**
+   * @brief 把刚插入的关键帧交给稠密重建（D5）；服务未开启时立即返回。
+   *
+   * 只搬内存、不做几何：采样与体素融合都在 `DenseMapService` 的后台线程里。
+   */
+  void submitDenseKeyFrame(const map::KeyFrame& keyFrame, const io::Frame& frame);
+  /// 位姿被局部 BA / 闭环改成这一批之后，让稠密点云按新位姿重放。
+  void refreshDensePoses(const std::vector<map::KeyFrame*>& frames);
+  /// 同上，入参是局部 BA 报告的窗口（自由帧+固定帧）。
+  void refreshDensePoses(const std::vector<mapping::LocalBaFrame>& window);
+  /// 剔除之后把已被摘掉的关键帧从稠密缓存里去掉（点云随之重建）。
+  void pruneDenseKeyFrames();
   /**
    * @brief 把跟踪器已确认的对应上的实测深度折进地图点位置。
    *

@@ -21,6 +21,7 @@
  * 模块直接调用。
  */
 
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
@@ -105,10 +106,10 @@ class TumDataset final {
   [[nodiscard]] std::size_t size() const { return mPairs.size(); }
 
   /**
-   * @brief 第 `index` 帧的时间戳。
-   * @return 时间戳；`index` 越界时返回 NaN（查看器要拿它画刻度，不能因此抛异常）。
+   * @brief 第 `index` 帧的时间戳（秒），供播放条只取时间戳时省一次解码。
+   * @return 时间戳；`index` 越界时返回 `std::nullopt`（不抛异常）。
    */
-  [[nodiscard]] double timestampAt(std::size_t index) const;
+  [[nodiscard]] std::optional<double> timestampAt(std::size_t index) const;
 
   /**
    * @brief 读第 `index` 帧。
@@ -119,6 +120,18 @@ class TumDataset final {
   /// 配对表（只读，按 RGB 时间戳升序）。查看器用它显示帧文件名。
   [[nodiscard]] const std::vector<FramePair>& pairs() const { return mPairs; }
 
+  /**
+   * @brief 累计解码失败次数：`frameAt()` 返回 `nullopt` 时自增。
+   *
+   * 计的是**本实例被问过多少次坏帧**，不是「数据集里有几个坏帧」——同一帧取两次
+   * 会记两次。查看器拿它做「这次回放跳过了 N 帧」的提示，所以重复计两次反而是对的：
+   * 它反映的是用户实际遇到的空图次数。
+   *
+   * 这个计数器是 `mutable std::atomic`，`frameAt()` 仍可多线程并发调用；它是唯一
+   * 被写的东西，不参与任何返回值计算，因此不违反「无状态、可并发」的承诺。
+   */
+  [[nodiscard]] std::size_t skippedFrames() const;
+
   /// 人类可读的名称，用于日志与窗口标题。
   [[nodiscard]] std::string name() const;
 
@@ -127,6 +140,7 @@ class TumDataset final {
 
   TumRgbdSourceConfig mConfig;
   std::vector<FramePair> mPairs;
+  mutable std::atomic<std::size_t> mSkippedFrames{0};
 };
 
 }  // namespace sfc_slam::io

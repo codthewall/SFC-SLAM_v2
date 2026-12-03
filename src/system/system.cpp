@@ -224,6 +224,7 @@ void System::Impl::publishObservation(const io::Frame& frame, const FrameReport&
   input.camera = camera.get();
   input.map = &map;
   input.pose = lastPose;
+  input.depthMeters = &frame.depthMeters;
   input.frameMillis = frameMillis;
   input.relocalizing = lastRelocalized;
   const FrameObservation observation = assembleObservation(input, observationWatermark);
@@ -296,6 +297,23 @@ void System::shutdown() {
   // 写轨迹之前做一次全图精化：它改的是「已经算完的位姿」，因此必须早于落盘，
   // 也必须晚于所有帧处理（中途精化会让后续帧基于重排过的地图跟踪）。
   mImpl->runGlobalBundleAdjustment();
+
+  // 稠密点云收尾：全局 BA 刚刚改过整张图的位姿，必须让它按新位姿重放一遍再冻结，
+  // 否则 viewer 拿到的最后一帧点云与最终轨迹对不上（D5 §5.6 验收④）。
+  if (mImpl->denseMap != nullptr) {
+    std::vector<map::KeyFrame*> all;
+    const std::vector<const map::KeyFrame*> live = mImpl->map.keyFrames();
+    all.reserve(live.size());
+    for (const map::KeyFrame* frame : live) {
+      if (frame != nullptr) {
+        all.push_back(const_cast<map::KeyFrame*>(frame));
+      }
+    }
+    mImpl->refreshDensePoses(all);
+    // 等后台把最后一轮重放做完再停：停了就再也拿不到修正后的快照。
+    mImpl->denseMap->flush(30000);
+    mImpl->denseMap->stop();
+  }
 
   // 前端残差归因：必须在全局 BA 之后（残差要反映地图与位姿的最终自洽度），
   // 且必须在轨迹平滑之前（平滑只动轨迹，不动地图，放在这里最省事）。
@@ -432,5 +450,30 @@ std::size_t System::keyFrameCount() const { return mImpl->map.keyFrameCount(); }
 std::size_t System::mapPointCount() const { return mImpl->map.mapPointCount(); }
 
 const std::vector<TrajectoryEntry>& System::trajectory() const { return mImpl->trajectory; }
+
+StageTimings System::stageTimings() const { return mImpl->timings; }
+
+bool System::backendBusy() const {
+  // 后台局部 BA 关闭时 `asyncBa` 是空指针，此时「忙」没有意义，一律报 false。
+  return mImpl->asyncBa != nullptr && mImpl->asyncBa->busy();
+}
+
+BackendStats System::backendStats() const {
+  BackendStats stats;
+  if (mImpl->asyncBa == nullptr) {
+    return stats;
+  }
+  // busy() 与 stats() 之间后台可能刚好算完一份：先读 stats 再读 busy，最坏情况是
+  // 报「不忙但计数已含这一份」——对 UI 而言是安全的（不会谎报还在算）。
+  const mapping::AsyncLocalBaStats raw = mImpl->asyncBa->stats();
+  stats.busy = mImpl->asyncBa->busy();
+  stats.submitted = raw.submitted;
+  stats.droppedWhileBusy = raw.droppedWhileBusy;
+  stats.applied = raw.applied;
+  stats.discarded = raw.discarded;
+  stats.solverFailures = raw.solverFailures;
+  stats.totalSolveMillis = raw.totalSolveMillis;
+  return stats;
+}
 
 }  // namespace sfc_slam::system

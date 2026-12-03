@@ -13,6 +13,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -340,8 +341,13 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   }
   const camera::Camera& camera = *input.camera;
 
+  // 子段计时的三个断点。放在这里而不是包在 `ScopedStageTimer` 里：tracking 模块
+  // 不能依赖 system 模块（分层），而且这三个数是本帧结果的一部分，要跟着
+  // `TrackResult` 一起上交，而不是累加进某个全局累加器。
+  const auto clockMatchStart = std::chrono::steady_clock::now();
   const detail::MatchingResult matching =
       detail::collectCorrespondences(mConfig, input, *input.reference, camera, initialPose);
+  const auto clockMatchEnd = std::chrono::steady_clock::now();
   if (matching.correspondences.size() < detail::kMinimumPnpPoints) {
     return makeError(TrackingErrorCode::kTooFewProjected,
                      "跟踪失败：可用 3D-2D 对应仅 " +
@@ -350,6 +356,7 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   }
 
   std::vector<int> pnpInliers;
+  const auto clockSolveStart = std::chrono::steady_clock::now();
   const std::optional<utils::Mat4> pnpPose = detail::solvePnpPose(
       makePnpRequest(mConfig, matching.correspondences, camera), pnpInliers);
   if (!pnpPose.has_value()) {
@@ -382,6 +389,7 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
       matching.correspondences, camera, *pnpPose, mConfig.pnpReprojectionError,
       &result.inlierMask);
   result.inlierCount = pnpInlierCount;
+  const auto clockSolveEnd = std::chrono::steady_clock::now();
 
   // 早退：内点已经不够，再跑 BA 只是把噪声拟合得更平滑，不会救回这一帧。
   if (result.inlierCount < static_cast<std::size_t>(mConfig.minInliers)) {
@@ -416,6 +424,20 @@ TrackOutcome Tracker::track(const TrackInput& input, const utils::Mat4& initialP
   if (lineChannelUsable(input, mConfig)) {
     applyLineRefinement(input, mConfig, matching.correspondences, result);
   }
+
+  // refine 段收口：BA 与线精化都算「精化」，两者都没跑时这段接近 0。
+  const auto clockRefineEnd = std::chrono::steady_clock::now();
+  const auto millisBetween = [](std::chrono::steady_clock::time_point from,
+                                std::chrono::steady_clock::time_point to) {
+    return std::chrono::duration<double, std::milli>(to - from).count();
+  };
+  // map 段整体落在 match 段的区间内，所以要从 match 里扣掉，否则两段之和会超过
+  // `trackMillis`，读表的人会以为哪里漏了时间。
+  result.timings.mapMillis = matching.timingMapMillis;
+  result.timings.matchMillis =
+      millisBetween(clockMatchStart, clockMatchEnd) - result.timings.mapMillis;
+  result.timings.solveMillis = millisBetween(clockSolveStart, clockSolveEnd);
+  result.timings.refineMillis = millisBetween(clockSolveEnd, clockRefineEnd);
 
   // 视差用**最终位姿**算：BA 前后能差出零点几度，而 2° 闸门就卡在这个量级上。
   // 以参考关键帧位姿为基线，与本帧位姿张成的夹角即三角化可用的基线张角。

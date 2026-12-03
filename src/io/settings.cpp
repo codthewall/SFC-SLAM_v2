@@ -544,6 +544,8 @@ OptimizationSettings readOptimization(Reader& reader) {
       reader.require<double>(section, prefix, "depthHuberMeters", optimization.depthHuberMeters);
   optimization.depthOutlierMeters = reader.optional<double>(
       section, prefix, "depthOutlierMeters", optimization.depthOutlierMeters);
+  optimization.depthFieldEnabled = reader.optional<bool>(
+      section, prefix, "depthFieldEnabled", optimization.depthFieldEnabled);
 
   checkIntAtLeast(reader, prefix + ".maxIterations", optimization.maxIterations, 1);
   checkDoubleAtLeast(reader, prefix + ".convergenceThreshold", optimization.convergenceThreshold,
@@ -603,6 +605,12 @@ DataSourceSettings readDataSource(Reader& reader) {
   source.associationsFile =
       reader.require<std::string>(section, prefix, "associationsFile", source.associationsFile);
   source.throttle = reader.require<bool>(section, prefix, "throttle", source.throttle);
+  source.prefetchFrames =
+      reader.optional<int>(section, prefix, "prefetchFrames", source.prefetchFrames);
+  if (source.prefetchFrames < 0) {
+    reader.invalid(prefix + ".prefetchFrames",
+                   fmt::format("预读队列不能为负（当前 {}）；0 表示关闭", source.prefetchFrames));
+  }
 
   if (source.type != "TUM_RGBD") {
     reader.unsupported(prefix + ".type",

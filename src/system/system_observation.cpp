@@ -141,6 +141,10 @@ FrameObservation assembleObservation(const ObservationInput& input,
     observation.poseWorldToCamera = *input.pose;
   }
   observation.relocalizing = input.relocalizing;
+  if (input.depthMeters != nullptr) {
+    // cv::Mat 的拷贝只是引用计数加一，不搬 30 万像素的数据。
+    observation.depthMeters = *input.depthMeters;
+  }
 
   fillFeatures(input, observation);
   fillMapDelta(input, observation, watermark);

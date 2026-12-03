@@ -88,6 +88,7 @@ add_library(sfc_io
   src/io/settings.cpp
   src/io/frame.cpp
   src/io/frame_source.cpp
+  src/io/prefetch_frame_source.cpp
   src/io/tum_dataset.cpp
   src/io/trajectory_writer.cpp
   src/io/pose_oracle.cpp
@@ -132,6 +133,7 @@ add_library(sfc_optimization
   src/optimization/reprojection_edge.cpp
   src/optimization/depth_edge.cpp
   src/optimization/depth_xyz_edge.cpp
+  src/optimization/depth_field.cpp
   src/optimization/g2o_optimizer.cpp
   src/optimization/pose_graph.cpp
 )
@@ -145,6 +147,7 @@ target_link_libraries(sfc_optimization PUBLIC
   g2o::types_slam3d
   g2o::types_sba
   g2o::solver_eigen
+  spdlog::spdlog
 )
 
 # tracking：跟踪与初始化。初始化需要 map（写关键帧/地图点）与 camera（去畸变），
@@ -153,6 +156,7 @@ add_library(sfc_tracking
   src/tracking/depth_gate.cpp
   src/tracking/initializer.cpp
   src/tracking/keyframe_decision.cpp
+  src/tracking/keypoint_grid.cpp
   src/tracking/local_map.cpp
   src/tracking/line_pose_refinement.cpp
   src/tracking/line_matching.cpp
@@ -232,6 +236,9 @@ add_library(sfc_system
   src/system/frontend_residuals_log.cpp
   src/system/map_connectivity.cpp
   src/system/system_mapping.cpp
+  src/system/system_dense_map.cpp
+  src/system/system_dense.cpp
+  src/system/dense_map_geometry.cpp
   src/system/trajectory_correction.cpp
 )
 # 三份 system*.cpp 按调用频率切分：对外接口（一次运行一次）、逐帧流水线（每帧
@@ -278,6 +285,21 @@ add_executable(sfc_probe_depth_icp tools/probe_depth_icp.cpp)
 target_link_libraries(sfc_probe_depth_icp PRIVATE sfc_io sfc_camera sfc_mapping sfc_utils opencv_core spdlog::spdlog)
 add_executable(sfc_probe_lines tools/probe_lines.cpp)
 target_link_libraries(sfc_probe_lines PRIVATE sfc_io sfc_camera sfc_features sfc_utils opencv_core opencv_imgproc opencv_imgcodecs spdlog::spdlog)
+
+# 时间戳体检：配对质量、相邻帧间隔的洞、滚动快门量级。只读数据集与 GT。
+add_executable(sfc_probe_time_sync tools/probe_time_sync.cpp)
+target_link_libraries(sfc_probe_time_sync PRIVATE sfc_io sfc_utils spdlog::spdlog)
+
+# ORB 耗时构成（计划 P6 的 F0）：detect / compute / 均匀化 / 反投影各占多少，
+# 以及 OpenCV 线程数是否改变描述子字节。
+add_executable(sfc_probe_orb_cost tools/probe_orb_cost.cpp)
+target_link_libraries(sfc_probe_orb_cost PRIVATE sfc_io sfc_camera sfc_features sfc_utils
+  opencv_core opencv_imgproc opencv_features2d opencv_imgcodecs spdlog::spdlog)
+
+# 深度形变场测量（计划 P2）：8×6 网格的多视比方程，判「深度误差是否逐位置变化」。
+add_executable(sfc_probe_depth_field tools/probe_depth_field.cpp)
+target_link_libraries(sfc_probe_depth_field PRIVATE sfc_io sfc_camera sfc_utils opencv_core
+                                                Eigen3::Eigen spdlog::spdlog)
 
 
 # ---------------------------------------------------------------------------
@@ -343,10 +365,12 @@ sfc_add_test(system
   test/test_system_config.cpp
   test/test_system_module_configs.cpp
   test/test_system_stage_timings.cpp
+  test/test_system_backend_stats.cpp
   test/test_system_observation_equivalence.cpp
   test/test_system_frontend_residuals.cpp
   test/test_system_map_connectivity.cpp
   test/test_system_trajectory_correction.cpp
+  test/test_system_dense_map.cpp
   test/test_system_observation.cpp
 )
 
@@ -391,6 +415,7 @@ sfc_add_test(tracking
   test/test_initializer_errors.cpp
   test/test_keyframe_decision.cpp
   test/test_tracking_local_map.cpp
+  test/test_tracking_keypoint_grid.cpp
   test/test_tracking_assignment.cpp
   test/test_tracking_depth.cpp
   test/test_motion_model.cpp
@@ -410,3 +435,106 @@ sfc_add_test(tracking
 # test_settings 要读仓库里那份 config/tum_rgbd.yaml：用源码目录的绝对路径而不是
 # 相对路径，否则 ctest 在不同工作目录下启动就会找不到文件。
 target_compile_definitions(test_io PRIVATE SFC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ---------------------------------------------------------------------------
+# 查看器（Qt6 Widgets）
+# ---------------------------------------------------------------------------
+# 默认关闭：不装 Qt 的机器照常配置、编译、跑测试（交接 §15 第一条验收）。
+#
+# 为什么必须用 Release 配置构建：vcpkg 的 x64-windows triplet 只生产 Release 库
+# （`/MD`），而 Qt 的 Debug 库是 `/MDd`。两者混进同一个可执行文件会在链接期撞
+# LNK2038（RuntimeLibrary 不匹配）。所以查看器只在 `msvc-release` 预设下构建：
+#   cmake --preset msvc-release -DSFC_BUILD_VIEWER=ON -DCMAKE_PREFIX_PATH=C:/Qt/6.12.1/msvc2022_64
+option(SFC_BUILD_VIEWER "构建 Qt 可视化调试器 sfc_viewer" OFF)
+
+if(SFC_BUILD_VIEWER)
+  find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
+
+  # 界面逻辑单独成库：exe 只剩一个 main，后续要给它写测试（或做无窗口的命令行
+  # 冒烟）时可以直接链这个库，不必拉起 QApplication。
+  add_library(sfc_viewer_core STATIC
+    src/viewer/panel_widget.cpp
+    src/viewer/monitor_panel.cpp
+    src/viewer/playback_bar.cpp
+    src/viewer/image_canvas.cpp
+    src/viewer/map_accumulator.cpp
+    src/viewer/trajectory_error.cpp
+    src/viewer/metric_text.cpp
+    src/viewer/map_canvas.cpp
+    src/viewer/map_canvas_layers.cpp
+    src/viewer/observation_display.cpp
+    src/viewer/process_meter.cpp
+    src/viewer/frame_cache.cpp
+    src/viewer/log_store.cpp
+    src/viewer/log_sink.cpp
+    src/viewer/log_panel.cpp
+    src/viewer/parameter_dialog.cpp
+    src/viewer/dataset_registry.cpp
+    src/viewer/dataset_dialog.cpp
+    src/viewer/slam_worker.cpp
+    src/viewer/main_window.cpp
+    src/viewer/main_window_worker.cpp
+    src/viewer/main_window_layout.cpp
+    src/viewer/main_window_playback.cpp
+    src/viewer/main_window_log.cpp
+    src/viewer/style_sheet.cpp
+  )
+  # AUTOMOC 逐目标开启：全局开会让所有已有目标都去扫头文件，拖慢增量构建。
+  set_target_properties(sfc_viewer_core PROPERTIES AUTOMOC ON)
+  # 默认配置文件路径烧进二进制：这是个在源码树里跑的调试工具，让它在运行时猜
+  # 「可执行文件往上第几层是源码根」不可靠。要换配置用环境变量 SFC_SLAM_SETTINGS。
+  # PUBLIC 而不是 PRIVATE：`viewer_paths.h` 是公开头文件，用到它的测试目标
+  # （test_viewer）也必须看到这个宏，否则头文件里那句字面量会展开成语法错误。
+  target_compile_definitions(sfc_viewer_core PUBLIC
+    "SFC_VIEWER_DEFAULT_SETTINGS=\"${CMAKE_SOURCE_DIR}/config/tum_freiburg1_desk2.yaml\""
+  )
+  target_link_libraries(sfc_viewer_core PUBLIC
+    sfc_common
+    sfc_utils
+    sfc_io
+    sfc_features
+    sfc_system
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    # GetProcessMemoryInfo（进程资源读数）在 Psapi 里；GetProcessTimes 属 kernel32，默认已链。
+    psapi
+  )
+
+  # 界面里唯一会「算数」的地方有两处：位姿对齐与误差统计（算偏了会让人误判 SLAM
+  # 精度），以及回放缓存（命中/淘汰判错会让「上一帧」显示错帧）。都放在这个分支里
+  # 是因为它们必须链 Qt。
+  add_executable(test_viewer
+    test/test_viewer_main.cpp
+    test/test_viewer_trajectory_error.cpp
+    test/test_viewer_frame_cache.cpp
+    test/test_viewer_log_store.cpp
+    test/test_viewer_dataset_registry.cpp
+    test/test_viewer_dialogs.cpp
+  )
+  # 不用 GTest::gtest_main：对话框与画布需要先有 QApplication，见 test_viewer_main.cpp。
+  target_link_libraries(test_viewer
+    PRIVATE
+      sfc_viewer_core
+      GTest::gtest
+  )
+  add_test(NAME test_viewer COMMAND test_viewer)
+
+  # WIN32 子系统：双击不弹控制台窗口（交接 §15）。
+  add_executable(sfc_viewer WIN32 src/viewer/viewer_main.cpp)
+  target_link_libraries(sfc_viewer PRIVATE sfc_viewer_core)
+
+  # 把 Qt 运行库拷到 exe 旁边，否则双击报「找不到 Qt6Core.dll」。
+  get_target_property(_sfc_qt_qmake Qt6::qmake IMPORTED_LOCATION)
+  get_filename_component(_sfc_qt_bin "${_sfc_qt_qmake}" DIRECTORY)
+  find_program(SFC_WINDEPLOYQT windeployqt HINTS "${_sfc_qt_bin}")
+  if(SFC_WINDEPLOYQT)
+    add_custom_command(TARGET sfc_viewer POST_BUILD
+      COMMAND "${SFC_WINDEPLOYQT}" --no-translations --no-compiler-runtime
+              "$<TARGET_FILE:sfc_viewer>"
+      COMMENT "windeployqt: 复制 Qt 运行库到 sfc_viewer.exe 旁边"
+      VERBATIM)
+  else()
+    message(WARNING "未找到 windeployqt，sfc_viewer.exe 需要手动补 Qt DLL")
+  endif()
+endif()
