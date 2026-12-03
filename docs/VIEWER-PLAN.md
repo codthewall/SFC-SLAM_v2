@@ -233,6 +233,40 @@ T1–T3 可在 2 完成前先动手。
 
 ---
 
+## 9. 分发给没有装 Qt 的人
+
+`sfc_viewer.exe` 是原生桌面程序，**没有端口**，也不依赖目标机器装 Qt——运行库
+（Qt6 + 插件 + vcpkg 的 opencv/g2o/ceres + MSVC CRT）都拷在 exe 旁边。
+
+一条命令打出自包含目录：
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-viewer.ps1
+```
+
+产物：
+
+| 路径 | 内容 |
+| --- | --- |
+| `dist\sfc_viewer\` | `sfc_viewer.exe` + 26 个运行库 + `platforms/ styles/ imageformats/ iconengines/ tls/` + `运行说明.txt`，约 70 MB |
+| `dist\sfc_viewer.zip` | 上面那份的压缩包，约 28 MB |
+
+目标机器只需要两样：这个目录 + 一个 TUM RGB-D 数据集（数据集不打包，几百 MB
+且与代码无关）。
+
+两个实现细节值得记住：
+
+1. `windeployqt` 的 `--no-compiler-runtime` 必须去掉，否则 MSVC 运行库不在包里；
+   但它即使不加也**找不到** VS 的 Redist 目录时会静默跳过，所以 `package-viewer.ps1`
+   自己从 `VC\Redist\MSVC\<最新版本>\x64\Microsoft.VC143.CRT` 取（该目录下还有
+   `v143` 子目录，按字符串倒序会排到版本号前面，必须先按 `^\d+\.` 过滤）。
+2. `opencv_imgcodecs4.dll` 的依赖 `tiff.dll` 不在 `sfc_viewer.exe` 的直接依赖表里，
+   漏拷的表现是双击后**进程立刻退出、退出码 `0xC0000135`（DLL 未找到）且没有任何
+   报错窗口**。验证打包是否完整就用这个判据：把 `PATH` 收紧成只剩 `system32` 再
+   启动，`HasExited` 必须为 False。
+
+---
+
 ## 7. 执行进度
 
 ### 已完成

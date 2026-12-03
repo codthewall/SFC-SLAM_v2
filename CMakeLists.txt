@@ -525,12 +525,14 @@ if(SFC_BUILD_VIEWER)
   target_link_libraries(sfc_viewer PRIVATE sfc_viewer_core)
 
   # 把 Qt 运行库拷到 exe 旁边，否则双击报「找不到 Qt6Core.dll」。
+  # 不带 --no-compiler-runtime：连 MSVC 运行库一起拷，拿到的目录拷到没有装过
+  # Visual Studio / Qt 的机器上也能直接双击运行。
   get_target_property(_sfc_qt_qmake Qt6::qmake IMPORTED_LOCATION)
   get_filename_component(_sfc_qt_bin "${_sfc_qt_qmake}" DIRECTORY)
   find_program(SFC_WINDEPLOYQT windeployqt HINTS "${_sfc_qt_bin}")
   if(SFC_WINDEPLOYQT)
     add_custom_command(TARGET sfc_viewer POST_BUILD
-      COMMAND "${SFC_WINDEPLOYQT}" --no-translations --no-compiler-runtime
+      COMMAND "${SFC_WINDEPLOYQT}" --no-translations
               "$<TARGET_FILE:sfc_viewer>"
       COMMENT "windeployqt: 复制 Qt 运行库到 sfc_viewer.exe 旁边"
       VERBATIM)

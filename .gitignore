@@ -54,3 +54,6 @@ Desktop.ini
 
 # Qt Creator 本地会话状态
 .qtcreator/
+
+# 打包产物
+dist/
