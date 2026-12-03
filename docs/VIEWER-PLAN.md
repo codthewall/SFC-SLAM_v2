@@ -364,3 +364,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-viewer.ps1
 
 留档截图：`results/viewer_t7_color6.png`（稀疏彩色点云）、`results/viewer_dense4.png`（稠密场景）、
 `results/viewer_fps_prefetch.png`（预取后 23.6 Hz）。
+| 8 | Qt Creator 打开过 `build/msvc-release` 之后，命令行 `cmake --preset msvc-viewer` 会报 `project could not find requested file: .../.qtcreator/cmake-helper/qtcreator-project.cmake` | 缓存里被写进了 Qt Creator 的 `CMAKE_PROJECT_INCLUDE`。不要用 `--fresh`（会连 `CMAKE_MAKE_PROGRAM` 一起清掉，从零重配要十几分钟），先 `grep -i qtcreator build/msvc-release/CMakeCache.txt` 找到那条变量删掉再 configure；不得不 `--fresh` 时必须同时带 `-DCMAKE_MAKE_PROGRAM=C:/dev/tools/ninja/ninja.exe` |
+| 9 | 发版时二进制里的提交号带 `-dirty` | 工作区常有别的线的未提交改动。发版用 `cmake --preset msvc-viewer -DSFC_VIEWER_COMMIT=<已推送的短 SHA>` 固定提交号；该变量留空才自动探测并追加 `-dirty`（`CMakeLists.txt` 的 viewer 块） |

@@ -453,24 +453,29 @@ if(SFC_BUILD_VIEWER)
   # 版本号只有这一个来源；「检查更新」拿它跟 GitHub Release 的 tag 比大小。
   set(SFC_VIEWER_VERSION "0.1.0" CACHE STRING "sfc_viewer 的语义化版本号（不含 v 前缀）")
   # 提交号与构建时间烧进二进制：用户报「哪个版本有问题」时能直接对上代码。
-  execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    OUTPUT_VARIABLE SFC_VIEWER_COMMIT
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-    RESULT_VARIABLE _sfc_git_result)
-  if(NOT _sfc_git_result EQUAL 0 OR SFC_VIEWER_COMMIT STREQUAL "")
-    set(SFC_VIEWER_COMMIT "unknown")
-  else()
+  # 允许外部指定 -DSFC_VIEWER_COMMIT=xxxxxxx 来发版：此时不追加 -dirty，
+  # 因为发版时工作区里常有别的线的未提交改动，不该把发行版标成 dirty。
+  set(SFC_VIEWER_COMMIT "" CACHE STRING "sfc_viewer 的提交号（留空则自动从 git 取）")
+  if(SFC_VIEWER_COMMIT STREQUAL "")
     execute_process(
-      COMMAND git status --porcelain --untracked-files=no
+      COMMAND git rev-parse --short HEAD
       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-      OUTPUT_VARIABLE _sfc_git_status
+      OUTPUT_VARIABLE SFC_VIEWER_COMMIT
       OUTPUT_STRIP_TRAILING_WHITESPACE
-      ERROR_QUIET)
-    if(NOT _sfc_git_status STREQUAL "")
-      string(APPEND SFC_VIEWER_COMMIT "-dirty")
+      ERROR_QUIET
+      RESULT_VARIABLE _sfc_git_result)
+    if(NOT _sfc_git_result EQUAL 0 OR SFC_VIEWER_COMMIT STREQUAL "")
+      set(SFC_VIEWER_COMMIT "unknown")
+    else()
+      execute_process(
+        COMMAND git status --porcelain --untracked-files=no
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        OUTPUT_VARIABLE _sfc_git_status
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+      if(NOT _sfc_git_status STREQUAL "")
+        string(APPEND SFC_VIEWER_COMMIT "-dirty")
+      endif()
     endif()
   endif()
   string(TIMESTAMP SFC_VIEWER_BUILD_TIME "%Y-%m-%dT%H:%M:%SZ" UTC)
