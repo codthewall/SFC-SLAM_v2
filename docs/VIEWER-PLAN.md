@@ -286,8 +286,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-viewer.ps1
 | T9′ 参数对话框（只读） | ✅ | `src/viewer/parameter_dialog.{h,cpp}`：四页签（相机内参/特征提取/跟踪与匹配/后端优化）、值来自 `FrameSnapshot::settings`（worker 侧拷一份 `System::settings()`）、全部只读可复制；证据 `results/dialog_parameters.png`（由 `test_viewer` 用 `QWidget::grab()` 导出，不依赖屏幕） |
 | T10′ 选择数据集对话框 | ✅ | `src/viewer/{dataset_registry,dataset_dialog}.{h,cpp}`：`QSettings` 登记表（`名字|路径` 一行一条）、逐行可用性探测（直接 `io::TumDataset::open`）、可用/不可用徽章、`当前` 描边徽章、选中行浅绿底 + 4px 深绿竖条、`删除`（只改登记表、不动磁盘）、`+ 添加新数据集`/`重新检查`/`确认选择`；路径用 `ElidedLabel` 中间省略；证据 `results/dialog_datasets.png` |
 | 代码整洁（R-012） | ✅ | `map_canvas.cpp` 608→311 行 + 新 `map_canvas_layers.cpp` 280 行；`main_window.cpp` 649→199 行 + 拆出 `main_window_{layout,worker,playback,log}.cpp`（178/170/79/36 行）+ 共享 `main_window_internal.h`、`observation_display.{h,cpp}`、`map_canvas_style.h` |
+| T12 自更新 | ✅ | `src/viewer/{update_feed,update_installer,update_service,update_dialog}.{h,cpp}` + `main_window_update.cpp`：启动后 1.5 s 后台查 GitHub Release、状态栏「检查更新/更新 vX」入口、变更说明预览、下载 → `tar` 解压 → 写 `apply_update.bat` → 重启替换；`test_viewer_update.cpp` 17 例；证据 `results/dialog_update.png`、`dialog_update_uptodate.png`、`dialog_update_error.png`、`results/viewer_update_bar.png` |
 
-测试：Debug 全量 `ctest` 9/9 通过；viewer 侧 `build/msvc-release/test_viewer.exe` **37 例全绿**
+### 已知问题（需要单独一轮诊断）
+
+| 现象 | 证据 | 初步判断 |
+| --- | --- | --- |
+| 跑完 633 帧后约 20–25 s 窗口自行消失 | 三次复现（`sfc_viewer.exe` 起、不点任何东西、`Start-Process` 读到 `ExitCode=0`），日志末尾是 `System 未显式 shutdown 即析构，资源按默认顺序释放（轨迹未写出）` + `DenseMap: 停止…` | 走的是「进程退出 → 析构」而不是 `closeEvent`（`closeEvent` 里会先 `shutdown()`，不会有那条警告）。viewer 侧没有 `quit()` 调用，怀疑与核心库 D5 析构链或 `QApplication` 的 last-window-closed 时机有关；与本次自更新功能无关（更新功能上线前的现象同样存在）。修它需要一次带调试器的独立会话 |
+
+
+测试：Debug 全量 `ctest` 9/9 通过；viewer 侧 `build/msvc-release/test_viewer.exe` **54 例全绿**（含更新链路的 17 例）
 （`test_viewer_main.cpp` 自己建 `QApplication`，不再用 `GTest::gtest_main`——对话框与画布没有
 `QApplication` 时构造即中止）。`SFC_VIEWER_DIALOG_SHOTS=<目录>` 会让测试顺手用 `QWidget::grab()`
 导出两张对话框截图，这样验证外观不必去抢前台窗口。

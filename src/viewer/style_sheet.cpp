@@ -335,7 +335,73 @@ QDialogButtonBox QPushButton:disabled {
   color: @muted;
   border-color: @border;
 }
-)");;
+
+/* 状态栏里的「检查更新」：平时像文本，不要跟工具栏抢注意力。 */
+QPushButton#StatusAction {
+  background: transparent;
+  border: none;
+  color: @muted;
+  font-size: @caption px;
+  padding: 1px 4px;
+}
+
+QPushButton#StatusAction:hover {
+  color: @onBrand;
+  text-decoration: underline;
+}
+
+QPushButton#StatusAction:disabled {
+  color: @border;
+}
+
+/* 更新对话框：米色底 + 等宽的变更说明，和主界面同一套卡片语言。 */
+QDialog#UpdateDialog {
+  background: @canvas;
+}
+
+QPlainTextEdit#UpdateNotes {
+  background: @panel;
+  border: 1px solid @border;
+  border-radius: @radius px;
+  padding: 10px;
+  color: @text;
+}
+
+QProgressBar#UpdateProgress {
+  background: @groove;
+  border: none;
+  border-radius: 3px;
+  max-height: 8px;
+  text-align: center;
+  color: @muted;
+  font-size: @caption px;
+}
+
+QProgressBar#UpdateProgress::chunk {
+  background: @brand;
+  border-radius: 3px;
+}
+
+QPushButton#PrimaryAction {
+  background: @brandLight;
+  border: 1px solid @brand;
+  border-radius: @pill px;
+  padding: 7px 20px;
+  color: @onBrand;
+  font-size: @body px;
+  font-weight: 600;
+}
+
+QPushButton#PrimaryAction:hover {
+  background: @brand;
+}
+
+QPushButton#PrimaryAction:disabled {
+  background: @toolbar;
+  border-color: @border;
+  color: @muted;
+  font-weight: 400;
+})");
 
   substitute(qss, "@canvas", theme::canvas());
   substitute(qss, "@panel", theme::panel());

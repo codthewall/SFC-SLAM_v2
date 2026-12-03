@@ -60,6 +60,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   layout->addWidget(statusBar);
 
   setUpLogDock();
+  setUpUpdater();
   setUpWorker();
   // 建立 CPU 采样基线：第一次 sample 只记时间戳，读数从第二个采样窗口起才有意义。
   mProcessMeter.sample();

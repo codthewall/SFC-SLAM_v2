@@ -69,13 +69,13 @@
     {
       "name": "msvc-viewer",
       "configurePreset": "msvc-viewer",
-      "targets": ["sfc_viewer", "test_viewer"]
+      "targets": ["sfc_viewer", "test_viewer", "shot_update_dialog"]
     },
     {
       "name": "vs-viewer",
       "configurePreset": "vs-viewer",
       "configuration": "Release",
-      "targets": ["sfc_viewer", "test_viewer"]
+      "targets": ["sfc_viewer", "test_viewer", "shot_update_dialog"]
     }
   ],
   "testPresets": [

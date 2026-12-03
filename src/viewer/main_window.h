@@ -29,6 +29,7 @@
 #include "viewer/log_store.h"
 #include "viewer/process_meter.h"
 #include "viewer/trajectory_error.h"
+#include "viewer/update_feed.h"
 
 class QCloseEvent;
 class QDockWidget;
@@ -47,7 +48,10 @@ class PanelWidget;
 class PlaybackBar;
 class SlamWorker;
 class SnapshotSlot;
+class UpdateDialog;
+class UpdateService;
 struct FrameSnapshot;
+struct UpdateCheckResult;
 
 class MainWindow final : public QMainWindow {
   Q_OBJECT
@@ -94,6 +98,12 @@ class MainWindow final : public QMainWindow {
   void connectToggles();
   /// 建可折叠的日志抽屉（默认收起，不占设计稿的版式）。
   void setUpLogDock();
+  /// 建更新检查：启动后后台查一次，状态栏按钮可手动再查。
+  void setUpUpdater();
+  /// 发起一次检查。`userInitiated` 为真时无论有没有更新都弹对话框。
+  void triggerUpdateCheck(bool userInitiated);
+  /// 展示检查结果：版本对比 + 变更说明 + 一键更新。
+  void openUpdateDialog(const UpdateCheckResult& result);
 
   /// 把缓存里的一帧铺到界面，并让 SLAM 暂停。缓存命中不到时什么都不做。
   void showCachedFrame(std::size_t frameIndex);
@@ -150,6 +160,16 @@ class MainWindow final : public QMainWindow {
   LogPanel* mLogPanel = nullptr;
   QDockWidget* mLogDock = nullptr;
   QPushButton* mLogToggle = nullptr;
+  /// 更新检查：服务在构造时按 exe 路径推断安装布局，源码树里的构建目录只提示不更新。
+  UpdateService* mUpdateService = nullptr;
+  /// 状态栏右侧的更新入口；有新版本时文案变成「更新 vX.Y.Z」。
+  QPushButton* mUpdateButton = nullptr;
+  /// 正在展示的更新对话框（模态），为空表示没开。
+  UpdateDialog* mUpdateDialog = nullptr;
+  /// 上一次检查拿到的发布信息，点「立即更新」时要用它的下载地址。
+  std::shared_ptr<const ReleaseInfo> mPendingRelease;
+  /// 本次检查是不是用户主动点出来的（决定「已是最新」要不要弹窗）。
+  bool mUpdateCheckIsUserInitiated = false;
   PanelWidget* mImagePanel = nullptr;
   ImageCanvas* mImageCanvas = nullptr;
   PlaybackBar* mPlayback = nullptr;

@@ -186,8 +186,18 @@ void MainWindow::buildStatusBar() {
   mStatusBuild = new QLabel(QStringLiteral("仅支持 RGB-D · v0"), bar);
   mStatusBuild->setObjectName(QStringLiteral("StatusText"));
 
+  // 更新入口常驻状态栏：平时是「检查更新」，发现新版本后变成「更新 vX.Y.Z」。
+  // 放在状态栏而不是工具栏，是因为它不属于调试流程，不该抢工具栏的注意力。
+  mUpdateButton = new QPushButton(QStringLiteral("检查更新"), bar);
+  mUpdateButton->setObjectName(QStringLiteral("StatusAction"));
+  mUpdateButton->setCursor(Qt::PointingHandCursor);
+  mUpdateButton->setToolTip(
+      QStringLiteral("从发布页检查是否有新版本（也可以在启动时自动检查）"));
+  connect(mUpdateButton, &QPushButton::clicked, this, [this]() { triggerUpdateCheck(true); });
+
   layout->addWidget(mStatusPath, 1);
   layout->addWidget(mStatusState);
+  layout->addWidget(mUpdateButton);
   layout->addWidget(mStatusBuild);
 }
 

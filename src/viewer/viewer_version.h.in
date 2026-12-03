@@ -1,0 +1,19 @@
+#pragma once
+/**
+ * @file viewer_version.h.in
+ * @brief 版本信息的模板，由 CMake `configure_file` 生成 `viewer/viewer_version.h`。
+ *
+ * 版本号只有一个来源：`CMakeLists.txt` 里的 `SFC_VIEWER_VERSION`。提交号与构建
+ * 时间在配置阶段由 `git rev-parse` / `TIMESTAMP` 填入，用于在「关于」「检查更新」
+ * 里分辨手上这份到底是哪一次构建。
+ */
+namespace sfc_slam::viewer::version {
+
+/// 语义化版本，例如 `0.2.0`（不带 `v` 前缀）。
+inline constexpr const char* kVersion = "@SFC_VIEWER_VERSION@";
+/// 构建时的提交号（短），工作树不干净时带 `-dirty`，没有 git 时为 `unknown`。
+inline constexpr const char* kCommit = "@SFC_VIEWER_COMMIT@";
+/// 构建时间（UTC，ISO 8601）。
+inline constexpr const char* kBuildTime = "@SFC_VIEWER_BUILD_TIME@";
+
+}  // namespace sfc_slam::viewer::version

@@ -57,3 +57,6 @@ Desktop.ini
 
 # 打包产物
 dist/
+
+# 自更新期间下载与解压的临时目录
+.update/

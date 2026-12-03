@@ -448,7 +448,36 @@ target_compile_definitions(test_io PRIVATE SFC_SOURCE_DIR="${CMAKE_CURRENT_SOURC
 option(SFC_BUILD_VIEWER "构建 Qt 可视化调试器 sfc_viewer" OFF)
 
 if(SFC_BUILD_VIEWER)
-  find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
+  find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Network)
+
+  # 版本号只有这一个来源；「检查更新」拿它跟 GitHub Release 的 tag 比大小。
+  set(SFC_VIEWER_VERSION "0.1.0" CACHE STRING "sfc_viewer 的语义化版本号（不含 v 前缀）")
+  # 提交号与构建时间烧进二进制：用户报「哪个版本有问题」时能直接对上代码。
+  execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    OUTPUT_VARIABLE SFC_VIEWER_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+    RESULT_VARIABLE _sfc_git_result)
+  if(NOT _sfc_git_result EQUAL 0 OR SFC_VIEWER_COMMIT STREQUAL "")
+    set(SFC_VIEWER_COMMIT "unknown")
+  else()
+    execute_process(
+      COMMAND git status --porcelain --untracked-files=no
+      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      OUTPUT_VARIABLE _sfc_git_status
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET)
+    if(NOT _sfc_git_status STREQUAL "")
+      string(APPEND SFC_VIEWER_COMMIT "-dirty")
+    endif()
+  endif()
+  string(TIMESTAMP SFC_VIEWER_BUILD_TIME "%Y-%m-%dT%H:%M:%SZ" UTC)
+  configure_file(
+    "${CMAKE_SOURCE_DIR}/src/viewer/viewer_version.h.in"
+    "${CMAKE_BINARY_DIR}/generated/viewer/viewer_version.h"
+    @ONLY)
 
   # 界面逻辑单独成库：exe 只剩一个 main，后续要给它写测试（或做无窗口的命令行
   # 冒烟）时可以直接链这个库，不必拉起 QApplication。
@@ -471,16 +500,23 @@ if(SFC_BUILD_VIEWER)
     src/viewer/parameter_dialog.cpp
     src/viewer/dataset_registry.cpp
     src/viewer/dataset_dialog.cpp
+    src/viewer/update_feed.cpp
+    src/viewer/update_installer.cpp
+    src/viewer/update_service.cpp
+    src/viewer/update_dialog.cpp
     src/viewer/slam_worker.cpp
     src/viewer/main_window.cpp
     src/viewer/main_window_worker.cpp
     src/viewer/main_window_layout.cpp
     src/viewer/main_window_playback.cpp
     src/viewer/main_window_log.cpp
+    src/viewer/main_window_update.cpp
     src/viewer/style_sheet.cpp
   )
   # AUTOMOC 逐目标开启：全局开会让所有已有目标都去扫头文件，拖慢增量构建。
   set_target_properties(sfc_viewer_core PROPERTIES AUTOMOC ON)
+  # 生成的 viewer_version.h 落在构建目录里，用 "viewer/xxx.h" 的写法引用它。
+  target_include_directories(sfc_viewer_core PUBLIC "${CMAKE_BINARY_DIR}/generated")
   # 默认配置文件路径烧进二进制：这是个在源码树里跑的调试工具，让它在运行时猜
   # 「可执行文件往上第几层是源码根」不可靠。要换配置用环境变量 SFC_SLAM_SETTINGS。
   # PUBLIC 而不是 PRIVATE：`viewer_paths.h` 是公开头文件，用到它的测试目标
@@ -497,6 +533,8 @@ if(SFC_BUILD_VIEWER)
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    # 检查更新要发 HTTPS 请求；Qt 在 Windows 上走系统 Schannel，不需要额外带 OpenSSL。
+    Qt6::Network
     # GetProcessMemoryInfo（进程资源读数）在 Psapi 里；GetProcessTimes 属 kernel32，默认已链。
     psapi
   )
@@ -511,6 +549,7 @@ if(SFC_BUILD_VIEWER)
     test/test_viewer_log_store.cpp
     test/test_viewer_dataset_registry.cpp
     test/test_viewer_dialogs.cpp
+    test/test_viewer_update.cpp
   )
   # 不用 GTest::gtest_main：对话框与画布需要先有 QApplication，见 test_viewer_main.cpp。
   target_link_libraries(test_viewer
@@ -519,6 +558,11 @@ if(SFC_BUILD_VIEWER)
       GTest::gtest
   )
   add_test(NAME test_viewer COMMAND test_viewer)
+
+  # 版式核对用的小工具：把更新对话框分别以三种状态渲染成 PNG，不进 ctest。
+  # 单独成 exe 而不是塞进测试：截图要摆三个状态，写在 gtest 里会互相干扰窗口状态。
+  add_executable(shot_update_dialog tools/shot_update_dialog.cpp)
+  target_link_libraries(shot_update_dialog PRIVATE sfc_viewer_core)
 
   # WIN32 子系统：双击不弹控制台窗口（交接 §15）。
   add_executable(sfc_viewer WIN32 src/viewer/viewer_main.cpp)
